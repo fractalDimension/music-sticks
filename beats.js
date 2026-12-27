@@ -17,21 +17,23 @@ const ROWS = 3;
 // Everything that a difficulty changes.
 const LEVELS = {
   easy: {
-    parts: 1,                        // slots for blocks in each beat
-    perBeat: 0.6,                    // about how many blocks for each beat
-    gap: 0.5, handGap: 0.95,         // least seconds between blocks, and between those of one hand
-    doubles: 0, diagonals: 0,
+    rate: 1.2,                       // about how many blocks a second, where the song is as loud as usual
+    quick: 0.23, run: 3,             // least seconds between blocks in a quick run, and the most blocks in one
+    gap: 0.4, handGap: 0.45,         // least seconds between other blocks, and between those of one hand
+    doubles: 0.15, stacks: 0,        // how likely the strongest hit of a bar is for both hands, or two high
+    diagonals: 0, sideways: 0,       // how likely a swing is slanted, or level
     speed: 8,                        // metres per second
     angle: 80,                       // how far off the arrow a swing may be, in degrees
     walls: 0.12, bombs: 0.12,        // how likely a wall is in a bar, and a bomb on a beat that has room
     lose: 0.06, gain: 0.05,          // energy, of 1, when failing is allowed
   },
   medium: {
-    parts: 2, perBeat: 1.2, gap: 0.26, handGap: 0.42, doubles: 0.35, diagonals: 0.25,
+    rate: 2.2, quick: 0.14, run: 5, gap: 0.22, handGap: 0.27, doubles: 0.35, stacks: 0.15, diagonals: 0.3, sideways: 0.12,
     speed: 10.5, angle: 65, walls: 0.25, bombs: 0.35, lose: 0.08, gain: 0.035,
   },
   hard: {
-    parts: 4, perBeat: 2.2, gap: 0.13, handGap: 0.25, doubles: 0.5, diagonals: 0.45,
+    faint: true,                     // also uses faint sounds, such as soft hi-hats
+    rate: 3.6, quick: 0.1, run: 9, gap: 0.14, handGap: 0.2, doubles: 0.5, stacks: 0.25, diagonals: 0.45, sideways: 0.15,
     speed: 13, angle: 55, walls: 0.35, bombs: 0.6, lose: 0.09, gain: 0.025,
   },
 };
@@ -306,6 +308,7 @@ function findBar(beats, bands, notes) {
   return three.clear > four.clear * 1.25 && three.clear > 3 ? three : four;
 }
 
+// The strongest new sound within 0.035 s.
 function peakAt(onsets, time) {
   const middle = Math.round(frameAt(time));
   let peak = 0;
@@ -328,7 +331,7 @@ function* analyseSong(samples) {
   const beats = grid ? smoothBeats(grid.frames, grid.period, duration, 8)
     : smoothBeats(path, period, duration, 3);
   const { meter, bar } = findBar(beats, bands, notes);
-  return { bpm: 60 * FRAME_RATE / (grid || { period }).period, beats, meter, bar, steady: Boolean(grid), onsets, loudness, duration };
+  return { bpm: 60 * FRAME_RATE / (grid || { period }).period, beats, meter, bar, steady: Boolean(grid), onsets, bands, loudness, duration };
 }
 
 // ---------------------------------------------------------------- making a level
@@ -340,7 +343,7 @@ const DOUBLE_ROOM = 0.32;            // seconds without other blocks around one 
 const REST = 0.8;                    // seconds in which a hand can get ready for the same swing again
 
 // Returns what comes at the player, each list in order of time:
-// blocks: { time, hand, column, row, angle, double }. The angle is that of the swing: 0 is down,
+// blocks: { time, hand, column, row, angle, down, double, stack }. The angle is that of the swing: 0 is down,
 //   180 is up, and 45 is down and to the right.
 // bombs: { time, column, row }, which no saber should touch.
 // walls: { from, to, kind }, to keep the head out of. 'left' and 'right' fill that half of the
@@ -387,10 +390,10 @@ function placeBombs({ beats, duration }, level, blocks, walls) {
       const next = mine.findIndex((block) => block.time > time);
       if (next < 1 || time > duration - 1 || chance >= level.bombs) continue;
       const [before, after] = [mine[next - 1], mine[next]];
-      const isDown = (block) => Math.cos(block.angle * Math.PI / 180) > 0;
-      if (time - before.time < room || after.time - time < room || isDown(before) === isDown(after)) continue;
+      const isLevel = (block) => block.angle % 180 === 90;
+      if (time - before.time < room || after.time - time < room || before.down === after.down || isLevel(before) || isLevel(after)) continue;
       if (walls.some((wall) => isIn(wall, time)) || bombs.some((bomb) => time - bomb.time < 0.9)) continue;
-      bombs.push({ time, column: hand === LEFT ? 0 : COLUMNS - 1, row: isDown(before) ? 2 : 0 });
+      bombs.push({ time, column: hand === LEFT ? 0 : COLUMNS - 1, row: before.down ? 2 : 0 });
     }
   }
   return bombs;
@@ -404,55 +407,142 @@ function toSound(onsets, time) {
   return onsets[peak] > 1.5 ? frameTime(peak) : time;
 }
 
-function pickTimes({ beats, meter, bar, steady, onsets, loudness, duration }, level, from) {
+// What a phrase listens to: how much low, middle and high sounds count. Going from one to the next
+// makes the blocks follow the drums for a while, then the tune, then everything.
+const LISTEN = [[1, 1, 0.6], [0.4, 1.6, 0.5], [1.5, 0.5, 1]];
+const PHRASE = 2;                    // bars
+
+// Every moment that could get a block: the beats, and even parts of them. Where the sounds fall in
+// threes (a shuffle, or triplets), beats are split in three, and otherwise in four.
+function findSlots({ beats, meter, bar, steady, onsets, bands }) {
+  const time = (beat, part) => beats[beat] + (beats[beat + 1] - beats[beat]) * part;
+  const count = beats.length - 1;
+  const close = (at) => {            // stricter than peakAt, because a third and a half are close together
+    const middle = Math.round(frameAt(at));
+    return Math.max(onsets[middle - 1] || 0, onsets[middle] || 0, onsets[middle + 1] || 0);
+  };
+  const lean = [];                   // how much more there is on thirds than on halves and quarters
+  for (let beat = 0; beat < count; beat++) {
+    lean.push(close(time(beat, 2 / 3)) + 0.5 * close(time(beat, 1 / 3)) - close(time(beat, 1 / 2)) - 0.25 * (close(time(beat, 1 / 4)) + close(time(beat, 3 / 4))));
+  }
   const slots = [];
-  for (let beat = 0; beat < beats.length - 1; beat++) {
-    for (let part = 0; part < level.parts; part++) {
-      const even = beats[beat] + (beats[beat + 1] - beats[beat]) * part / level.parts;
-      const time = steady ? even : toSound(onsets, even);
-      const place = (beat - bar + meter) % meter;
-      const weight = part === 0 ? (place === 0 ? 1.4 : 1.2) : part * 2 === level.parts ? 1 : 0.8;
-      slots.push({ time, beat, place, part, strength: peakAt(onsets, time) * weight });
+  for (let beat = 0; beat < count; beat++) {
+    const inThrees = mean(lean.slice(Math.max(0, beat - 8), beat + 9)) > 0.4;
+    const place = (beat - bar + meter) % meter;
+    const listen = LISTEN[Math.floor((beat - bar + meter) / meter / PHRASE) % LISTEN.length];
+    for (const part of inThrees ? [0, 1 / 3, 2 / 3] : [0, 0.25, 0.5, 0.75]) {
+      const even = time(beat, part);
+      const at = steady ? even : toSound(onsets, even);
+      const strength = bands.reduce((sum, band, k) => sum + listen[k] * peakAt(band, at), 0);
+      // Does something start here, or does the sound just go on?
+      const middle = Math.round(frameAt(at));
+      const faint = bands.some((band) => {
+        const around = mean(band.slice(Math.max(0, middle - 12), middle + 13));
+        return peakAt(band, at) > Math.max(0.8, 1.6 * around);
+      });
+      // Clear ones stand out from all that is heard, and faint ones only among the low, middle or high sounds.
+      const clear = peakAt(onsets, at) > Math.max(0.5, 1.35 * mean(onsets.slice(Math.max(0, middle - 12), middle + 13)));
+      slots.push({ time: at, beat, place, part, strength, clear, faint });
     }
   }
-  const total = mean(slots.map((slot) => slot.strength));
-  const reach = 4 * meter * level.parts;
-  const chosen = [];
-  const size = meter * level.parts;
+  return slots;
+}
+
+// Ways to weigh the beat, its half and what lies between, so that bars differ.
+const STYLES = [
+  { name: 'straight', beat: 1.25, half: 1, other: 0.6 },
+  { name: 'off the beat', beat: 0.7, half: 1.35, other: 0.9 },
+  { name: 'broken', beat: 0.95, half: 0.8, other: 1.3 },
+];
+
+function pickTimes(song, level, from) {
+  const { meter, bar, loudness, duration } = song;
+  const slots = findSlots(song);
   const random = createRandom(slots.length);
-  const first = bar * level.parts - size;
-  for (let start = first; start < slots.length; start += size) {
-    const inBar = slots.slice(Math.max(0, start), Math.max(0, start + size));
-    if (!inBar.length) continue;
+  const total = mean(slots.map((slot) => slot.strength));
+  const bars = [];
+  for (const slot of slots) {
+    const index = Math.floor((slot.beat - bar + meter) / meter);
+    (bars[index] = bars[index] || []).push(slot);
+  }
+  const chosen = [];
+  let style = STYLES[0];
+  let sinceRun = 1;
+  bars.forEach((inBar, index) => {
     // A quiet part gets fewer blocks than a loud one, but is still compared with itself.
-    const around = mean(slots.slice(Math.max(0, start - reach), start + size + reach).map((slot) => slot.strength));
+    const around = mean(bars.slice(Math.max(0, index - 4), index + 5).flat().map((slot) => slot.strength));
     const usual = (around + total) / 2;
-    const [a, b] = [inBar[0].time, inBar[inBar.length - 1].time].map((time) => Math.max(0, Math.round(frameAt(time))));
-    const loud = mean(loudness.slice(a, b + 1));
-    if (loud < 0.05) continue;
-    const budget = Math.round(meter * level.perBeat * Math.max(0.4, Math.min(1.3, loud)));
+    const [a, b] = [inBar[0].time, inBar[inBar.length - 1].time];
+    const [first, last] = [a, b].map((time) => Math.max(0, Math.round(frameAt(time))));
+    const loud = mean(loudness.slice(first, last + 1));
+    if (loud < 0.05) return;
+    const fits = (slot) => slot.time >= from && slot.time <= duration - 0.5;
+    const usable = inBar.filter((slot) => fits(slot) && (slot.clear || (level.faint && slot.faint)) && slot.strength > (level.faint ? 0.3 : 0.4) * usual);
+    const seconds = (b - a) * inBar.length / Math.max(1, inBar.length - 1);
+    // Bars go up and down a little, so that there is time to breathe between busy ones.
+    let budget = level.rate * seconds * Math.max(0.4, Math.min(1.35, loud)) * (0.8 + 0.4 * random());
+
+    // Quick runs, where the song really has that many sounds in a row.
     const picked = [];
-    for (const slot of [...inBar].sort((x, y) => y.strength - x.strength || x.time - y.time)) {
-      if (picked.length >= budget || slot.strength < 0.45 * usual || slot.strength <= 0) break;
-      if (slot.time < from || slot.time > duration - 0.5) continue;
-      const near = (other) => Math.abs(other.time - slot.time) < level.gap;
-      if (picked.some(near) || chosen.slice(-size).some(near)) continue;
-      picked.push({ ...slot, accent: slot.strength / usual });
+    const before = chosen.slice(-12);
+    const run = random() < 0.35 + 0.25 * sinceRun ? findRun(usable, level, random) : null;
+    if (run && !before.some((other) => run[0].time - other.time < level.gap)) {
+      picked.push(...run.map((slot, k) => ({ ...slot, run: k + 1 })));
+      sinceRun = 0;
+    } else sinceRun += 1;
+
+    // Then the strongest of the others, in the style of this bar.
+    const others = STYLES.filter((other) => {
+      if (other === style && random() < 0.7) return false;
+      const share = (test) => mean(usable.filter(test).map((slot) => slot.strength));
+      if (other.name === 'off the beat') return share((slot) => slot.part === 0.5 || slot.part > 0.6) > 0.6 * share((slot) => slot.part === 0);
+      if (other.name === 'broken') return usable.filter((slot) => slot.part % 0.5).length > 2;
+      return true;
+    });
+    style = others[Math.floor(random() * others.length)] || STYLES[0];
+    const weigh = (slot) => slot.strength * (slot.part === 0 ? style.beat * (slot.place === 0 ? 1.15 : 1) : slot.part === 0.5 ? style.half : style.other);
+    for (const slot of [...usable].sort((x, y) => weigh(y) - weigh(x) || x.time - y.time)) {
+      if (picked.length >= Math.round(budget)) break;
+      const near = (other) => Math.abs(other.time - slot.time) < (other.run ? Math.max(level.gap, 0.24) : level.gap);
+      if (picked.some(near) || before.some(near)) continue;
+      picked.push({ ...slot });
     }
+
     // The strongest hit of a bar can be for both hands, with room around it to get ready.
-    const top = picked[0];
-    if (random() < level.doubles && top && top.accent > 1.2 && top.part === 0) {
+    for (const slot of picked) slot.accent = slot.strength / usual;
+    const top = picked.filter((slot) => !slot.run).sort((x, y) => y.accent - x.accent)[0];
+    if (top && top.accent > 1.1 && random() < level.doubles) {
       const crowds = (other) => other !== top && Math.abs(other.time - top.time) < DOUBLE_ROOM;
-      if (!chosen.slice(-size).some(crowds)) {
+      if (!before.some(crowds) && !picked.some((other) => other.run && crowds(other))) {
         top.double = true;
         picked.splice(0, picked.length, ...picked.filter((other) => !crowds(other)));
       }
     }
     // The bar before may have ended in a double, which needs its room too.
-    const doubles = chosen.slice(-size).filter((slot) => slot.double);
+    const doubles = before.filter((slot) => slot.double);
     chosen.push(...picked.filter((slot) => !doubles.some((other) => slot.time - other.time < DOUBLE_ROOM)).sort((x, y) => x.time - y.time));
-  }
+  });
   return chosen;
+}
+
+// The best row of sounds that follow each other quickly and evenly, from two up to what the level allows.
+function findRun(usable, level, random) {
+  let best = null;
+  usable.forEach((start, i) => {
+    let step = null;
+    const run = [start];
+    for (let k = i + 1; k < usable.length && run.length < level.run; k++) {
+      const gap = usable[k].time - run[run.length - 1].time;
+      if (gap < level.quick) continue;
+      if (gap > 0.36 || (step && Math.abs(gap - step) > 0.03)) break;
+      step = step || gap;
+      run.push(usable[k]);
+      if (run.length < 3 && step > 0.2) continue; // two are only quick if they are very close
+      const score = mean(run.map((slot) => slot.strength)) * (1 + 0.12 * run.length) * (0.24 / step) ** 0.5 * (0.85 + 0.3 * random());
+      if (!best || score > best.score) best = { score, run: [...run] };
+    }
+  });
+  return best && best.run;
 }
 
 function placeBlocks(times, level, walls) {
@@ -461,14 +551,15 @@ function placeBlocks(times, level, walls) {
   let last = LEFT;
   let bar = null;
   let random = null;
+  let runColumn = 0;
 
-  const add = (hand, time, column, row, tilt, double) => {
+  const add = (hand, time, column, row, tilt, double, more = {}) => {
     const state = hands[hand];
     const side = hand === LEFT ? -1 : 1;
     const down = state.up;
     // A slanted swing goes outwards when it goes down, and comes back inwards when it goes up.
     const angle = down ? side * tilt : 180 + side * tilt;
-    blocks.push({ time, hand, column: hand === LEFT ? column : COLUMNS - 1 - column, row, angle: (angle + 360) % 360, double });
+    blocks.push({ time, hand, column: hand === LEFT ? column : COLUMNS - 1 - column, row, angle: (angle + 360) % 360, down, double, ...more });
     Object.assign(state, { time, up: !down, column });
   };
   // Never the middle row in the middle columns, where a block hides those behind it.
@@ -489,8 +580,12 @@ function placeBlocks(times, level, walls) {
       random = createRandom(shape);
     }
     for (const state of hands) if (slot.time - state.time > 1.6) state.up = true; // time to raise it again
-    const tilt = random() < level.diagonals ? 45 : 0;
-    const column = random() < 0.5 ? 0 : 1;
+    const slanted = random() < level.diagonals;
+    // In a quick run each hand stays in its column, and only goes up and down.
+    if (slot.run === 1) runColumn = random() < 0.5 ? 0 : 1;
+    const column = slot.run ? runColumn : random() < 0.5 ? 0 : 1;
+    // From the middle, a slanted swing up would end among the other hand's blocks.
+    const tiltOf = (hand) => (slanted && (column === 0 || hands[hand].up) ? 45 : 0);
     const wall = walls.find((other) => isIn(other, slot.time));
     if (wall) {
       // Beside a wall only the free half is used. Under one there are no high blocks.
@@ -499,7 +594,7 @@ function placeBlocks(times, level, walls) {
       if (hand === undefined) return;
       const down = hands[hand].up;
       if (wall.kind === 'high') add(hand, slot.time, 0, down ? 0 : 1, 0, false);
-      else add(hand, slot.time, column, pickRow(down, column), tilt, false);
+      else add(hand, slot.time, column, pickRow(down, column), tiltOf(hand), false);
       last = hand;
       return;
     }
@@ -510,7 +605,7 @@ function placeBlocks(times, level, walls) {
       if (isLevel() && hands.every((state) => slot.time - state.time >= level.handGap)) {
         const row = pickRow(hands[LEFT].up, column);
         // Slanted swings side by side in the middle would start inside each other.
-        const slant = column === 0 ? tilt : 0;
+        const slant = column === 0 && slanted ? 45 : 0;
         add(LEFT, slot.time, column, row, slant, true);
         add(RIGHT, slot.time, column, row, slant, true);
         return;
@@ -521,11 +616,21 @@ function placeBlocks(times, level, walls) {
     const next = times[i + 1];
     if (next && next.double && isLevel() && next.time - slot.time < REST) return;
     let hand = 1 - last;
-    const again = slot.time - hands[last].time >= level.handGap && random() < 0.15;
+    const calm = !slot.run && slot.time - hands[last].time >= Math.max(0.4, level.handGap);
+    const again = calm && random() < 0.2;
     if (again) hand = last;
     if (slot.time - hands[hand].time < level.handGap) hand = 1 - hand;
     if (slot.time - hands[hand].time < level.handGap) return;   // neither hand would make it
-    add(hand, slot.time, column, pickRow(hands[hand].up, column), tilt, false);
+    const alone = !slot.run && slot.time - hands[hand].time >= REST / 2 && (!next || next.time - slot.time >= 0.24);
+    if (alone && random() < level.sideways) {
+      // Level swings, out and back in, on the outside so that they don't reach the other hand's blocks.
+      add(hand, slot.time, 0, random() < 0.5 ? 1 : hands[hand].up ? 0 : 2, 90, false);
+    } else if (alone && slot.accent > 1.1 && random() < level.stacks) {
+      // Two on top of each other, for one long swing.
+      const rows = hands[hand].up ? [1, 0] : [1, 2];
+      const down = hands[hand].up;
+      for (const row of rows) { hands[hand].up = down; add(hand, slot.time, 0, row, 0, false, { stack: true }); }
+    } else add(hand, slot.time, column, pickRow(hands[hand].up, column), tiltOf(hand), false);
     last = hand;
   });
   return blocks;

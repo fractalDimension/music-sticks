@@ -2,10 +2,10 @@
 /* global THREE, LEVELS, makeLevel, createScore, multiplierFor */
 /* global songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';              // the same as in index.html
 const EYE_HEIGHT = 1.6;              // metres, laptop only; the headset knows the real height
 const VR_LIFT = 0.15;                // metres added to the real height in a headset
-const HIT_Z = -0.95;                 // where a block is on its beat: in the middle of a held-out saber
+const HIT_Z = -1.25;                 // where a block is on its beat: at the outer part of a held-out saber
 const GONE_Z = 0.35;                 // where a block counts as missed
 const COLUMN_WIDTH = 0.42;
 const ROW_BELOW_EYES = [0.82, 0.5, 0.18]; // metres, so nobody has to look up
@@ -26,6 +26,20 @@ const HAND_COLORS = [0xff6a22, 0x1fa8ff];
 const $ = (id) => document.getElementById(id);
 const options = new URLSearchParams(location.search);
 $('version').textContent = `v${VERSION}`;
+
+// Browsers may go on using an old copy of the page for a while. This asks the server for the newest one
+// and, if it is another version, loads that. Saved songs and scores are kept apart, and stay.
+async function loadNewVersion() {
+  if (!location.protocol.startsWith('http')) return;
+  try {
+    const page = await (await fetch(location.pathname, { cache: 'reload' })).text();
+    const [, newest] = page.match(/game\.js\?v=([\d.]+)/) || [];
+    if (!newest || newest === VERSION || state !== 'menu' || busy || inVr()) return;
+    if (sessionStorage.getItem('music-sticks.tried') === newest) return; // once, never in circles
+    sessionStorage.setItem('music-sticks.tried', newest);
+    location.reload();
+  } catch { /* offline: this version works, too */ }
+}
 
 // localStorage can be switched off, and then even reading it throws.
 const memory = {
@@ -60,6 +74,7 @@ const tmpM = new THREE.Matrix4();
 const tmpQ = new THREE.Quaternion();
 const tmpV = new THREE.Vector3();
 const ONE = new THREE.Vector3(1, 1, 1);
+const UP = new THREE.Vector3(0, 1, 0);
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
 
@@ -564,21 +579,44 @@ function shorten(ctx, text, width) {
   return `${text.slice(0, end)}…`;
 }
 
+// Where the cubes and the panel stand: in front of the player's eyes, whichever way they look when
+// the menu opens, and only a little below eye level. They stay there, unless the player turns away.
+const spot = { x: 0, z: 0, turn: 0, eyes: EYE_HEIGHT };
+function gazeTurn() {
+  const ahead = camera.getWorldDirection(new THREE.Vector3());
+  return Math.hypot(ahead.x, ahead.z) > 0.3 ? Math.atan2(-ahead.x, -ahead.z) : null; // null: straight up or down
+}
+function placeMenu() {
+  const head = headPosition();
+  const turn = gazeTurn();
+  Object.assign(spot, { x: head.x, z: head.z, eyes: eyeHeight() });
+  if (turn !== null) spot.turn = turn;
+}
+function putAtSpot(mesh, x, above, away) {
+  mesh.position.set(x, 0, -away).applyAxisAngle(UP, spot.turn);
+  mesh.position.x += spot.x;
+  mesh.position.y = spot.eyes + above;
+  mesh.position.z += spot.z;
+  mesh.rotation.y = spot.turn;
+}
+
 function updateCubes(cubes, now) {
-  const eyes = eyeHeight();
-  menuPanel.mesh.position.set(0, eyes - 0.05, -2.4);
-  pauseSign.mesh.position.set(0, eyes - 0.05, -1.5);
+  const turn = gazeTurn();
+  const off = turn === null ? 0 : Math.abs(Math.atan2(Math.sin(turn - spot.turn), Math.cos(turn - spot.turn)));
+  if (off > 0.9 || Math.hypot(headPosition().x - spot.x, headPosition().z - spot.z) > 0.6) placeMenu();
+  putAtSpot(menuPanel.mesh, 0, 0.22, 2.4);
+  putAtSpot(pauseSign.mesh, 0, 0.12, 1.5);
   for (const cube of cubes) {
     const { mesh } = cube;
     mesh.visible = !busy && now > menuReadyAt && (!cube.when || cube.when());
     if (!mesh.visible) continue;
     const bright = !cube.lit || cube.lit() ? 1 : 0.35;
     mesh.material.color.setScalar(bright);
-    mesh.position.set(cube.x, eyes - 0.45, -0.85);
+    putAtSpot(mesh, cube.x, -0.2, 0.85);
     for (const saber of sabers) {
       if (saber.velocity.length() < SLOWEST_CUT) continue;
       // Only up or down: on the way to a cube at the side, a saber sweeps through its neighbours.
-      if (Math.abs(saber.velocity.y) < Math.abs(saber.velocity.x)) continue;
+      if (Math.abs(saber.velocity.y) < Math.hypot(saber.velocity.x, saber.velocity.z)) continue;
       if (!crosses(saber, mesh.position.x, mesh.position.y, mesh.position.z, mesh.position.z, CUBE / 2 + 0.03)) continue;
       const direction = saber.velocity.clone().setZ(0).normalize();
       throwHalves(mesh.position, new THREE.Color(0xffffff), direction, saber.velocity.length());
@@ -621,6 +659,7 @@ function setState(next) {
   for (const cube of allCubes) cube.mesh.visible = false;
   for (const { mesh } of counters) mesh.visible = state !== 'menu';
   energyBar.visible = state !== 'menu' && round.canFail;
+  if (vr && state !== 'playing') placeMenu();
   if (state === 'menu') { drawMenu(); paintMenuPanel(); }
 }
 
@@ -720,7 +759,9 @@ function restart() {
   startAudio();
   beginRound();
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden && !inVr()) pause(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (!inVr()) pause(); } else loadNewVersion();
+});
 
 // ---------------------------------------------------------------- a round
 
@@ -842,6 +883,8 @@ function tryToCut(block, position, zBefore) {
     if (speed < SLOWEST_CUT) continue;
     across.divideScalar(speed);
     const straight = across.dot(block.way);
+    // The other saber often brushes a block on its way back. Only a real cut with it is a mistake.
+    if (saber.hand !== block.hand && straight < 0.5) continue;
     const good = saber.hand === block.hand && straight >= Math.cos(round.level.angle * Math.PI / 180);
     block.done = true;
     block.cutAt = round.lastTime;
@@ -895,7 +938,6 @@ function leanLaptop(dt) {
 const target = new THREE.Vector3();
 const shoulder = new THREE.Vector3();
 const lookAt = new THREE.Matrix4();
-const UP = new THREE.Vector3(0, 1, 0);
 // Holds a saber so that it goes through a point at the place where blocks are on their beat.
 function pointSaber(saber, x, y, now) {
   target.set(x, y, HIT_Z);
@@ -974,7 +1016,7 @@ const saberTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0
 const handPlace = new THREE.Vector3();
 const handTurn = new THREE.Quaternion();
 function updateHeadset(now) {
-  if (!seenHead && camera.position.lengthSq() > 0) { seenHead = true; faceTrack(); }
+  if (!seenHead && camera.position.lengthSq() > 0) { seenHead = true; faceTrack(); placeMenu(); }
   for (const saber of sabers) {
     saber.active = true;
     const hand = handOf(saber);
@@ -1178,6 +1220,7 @@ function frame(milliseconds) {
 
 setState('menu');
 renderer.setAnimationLoop(frame);
+loadNewVersion();
 loadSongs().then(() => {
   if (state === 'menu' && !busy) selected = songs.find((song) => song.id === memory.get('song')) || selected;
   drawMenu();
