@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music Sticks</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --left: #ff7a33; --right: #2fb8ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; overflow: hidden; background: #080b16; color: #eef2fb; font: 17px/1.45 system-ui, sans-serif; }
+  canvas { position: fixed; inset: 0; touch-action: none; }
+  body.playing canvas { cursor: none; }
+  [hidden] { display: none !important; }
+  #menu, #paused { position: fixed; z-index: 1; top: 50%; left: 50%; transform: translate(-50%, -50%); background: #11172aee; border-radius: 14px; }
+  #menu { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; padding: 24px 28px; }
+  #paused { padding: 28px; text-align: center; }
+  header { display: flex; align-items: baseline; justify-content: space-between; }
+  h1 { margin: 0; font-size: 30px; line-height: 1.15; }
+  h1 span:first-child { color: var(--left); } h1 span:last-child { color: var(--right); }
+  h2 { margin: 20px 0 8px; font-size: 17px; }
+  p { margin: 8px 0; }
+  .quiet { color: #a5b0ca; font-size: 15px; }
+  button, .button { min-height: 48px; padding: 10px 18px; border: 0; border-radius: 9px; background: #2a3453; color: inherit; font: inherit; cursor: pointer; }
+  button:hover:enabled, .button:hover { background: #374470; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.main { background: #eef2fb; color: #0d1222; font-weight: 650; }
+  button.main:hover:enabled { background: #fff; }
+  :focus-visible, .button:focus-within { outline: 3px solid #ffd35c; outline-offset: 2px; }
+  #songs { list-style: none; margin: 0 0 10px; padding: 0; max-height: 212px; overflow: auto; }
+  #songs li { display: flex; gap: 6px; margin-bottom: 6px; }
+  #songs .pick { flex: 1; min-width: 0; text-align: left; background: #1b233b; }
+  #songs .pick[aria-pressed=true] { background: #34406a; box-shadow: inset 0 0 0 2px #eef2fb; }
+  #songs .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #songs .remove { background: none; color: #a5b0ca; }
+  .button { display: inline-flex; align-items: center; }
+  .button input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .row > * { flex: 1; }
+  #levels button[aria-pressed=true] { background: #34406a; box-shadow: inset 0 0 0 2px #eef2fb; }
+  #start { margin-top: 20px; }
+  details { margin-top: 14px; } summary { cursor: pointer; }
+  input[type=range] { width: 100%; }
+  body.dropping #menu { box-shadow: 0 0 0 4px #ffd35c; }
+</style>
+</head>
+<body>
+<main id="menu">
+  <header><h1><span>Music</span> <span>Sticks</span></h1><span id="version" class="quiet"></span></header>
+  <p id="result" hidden></p>
+  <h2 id="songs-title">Song</h2>
+  <ul id="songs" aria-labelledby="songs-title"></ul>
+  <label class="button">Add songs<input id="files" type="file" accept="audio/*,video/*,.mp3,.m4a,.ogg,.opus,.wav,.flac,.mp4,.webm" multiple></label>
+  <p class="quiet">Music or video files. Only the sound is used, and it stays on this device.</p>
+  <p id="message" role="status" hidden></p>
+  <h2 id="levels-title">Difficulty</h2>
+  <div id="levels" class="row" role="group" aria-labelledby="levels-title">
+    <button data-level="easy">Easy</button><button data-level="medium">Medium</button><button data-level="hard">Hard</button>
+  </div>
+  <div id="start" class="row">
+    <button id="play" class="main">Play with the mouse</button>
+    <button id="enter-vr" class="main" disabled>Enter VR</button>
+  </div>
+  <p id="status" class="quiet" role="status">Checking for a headset…</p>
+  <details>
+    <summary>Blocks and music don't line up?</summary>
+    <label for="offset">Bluetooth headphones are often late. Move right if you hear the beat after the block arrives.</label>
+    <input id="offset" type="range" min="-300" max="300" step="10" value="0">
+    <output id="offset-value" for="offset"></output>
+  </details>
+</main>
+<div id="paused" hidden>
+  <p><strong>Paused</strong></p>
+  <div class="row"><button id="resume" class="main">Go on (P)</button><button id="quit">Back to the songs</button></div>
+</div>
+<script src="vendor/three.min.js"></script>
+<script src="beats.js"></script>
+<script src="demo.js"></script>
+<script src="songs.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
