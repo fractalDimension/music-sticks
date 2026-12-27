@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { ANALYSIS_RATE, LEVELS, createRandom, analyseSong, makeLevel, createScore } = require('../beats.js');
+const { ANALYSIS_RATE, LEVELS, createRandom, analyseSong, songIntensity, makeLevel, createScore } = require('../beats.js');
 const { DEMO_BPM, DEMO_START, createDemoSong } = require('../demo.js');
 
 const finish = (steps) => { let step; do step = steps.next(); while (!step.done); return step.value; };
@@ -199,5 +199,13 @@ test('triplets are heard as thirds of a beat', () => {
 test('the page asks for the files of this version', () => {
   const read = (name) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', name), 'utf8');
   const [, version] = read('game.js').match(/const VERSION = '([\d.]+)'/);
-  for (const name of ['beats', 'demo', 'songs', 'game']) assert.ok(read('index.html').includes(`src="${name}.js?v=${version}"`), name);
+  for (const name of ['beats', 'demo', 'songs', 'sky', 'game']) assert.ok(read('index.html').includes(`src="${name}.js?v=${version}"`), name);
+});
+
+test('intensity is low in the calm part of the included song, and high in the full parts', () => {
+  const intensity = songIntensity(demo);
+  const at = (bar) => intensity[Math.round((DEMO_START + bar * 240 / DEMO_BPM) * 10)];
+  assert.ok(intensity.every((value) => value >= 0 && value <= 1));
+  assert.ok(at(18) < 0.3 && at(12) > 0.6 && at(26) > 0.6, `${at(18)}, ${at(12)}, ${at(26)}`);
+  assert.deepEqual([...songIntensity(finish(analyseSong(new Float32Array(100))))], [0]);
 });

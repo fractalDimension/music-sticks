@@ -334,6 +334,25 @@ function* analyseSong(samples) {
   return { bpm: 60 * FRAME_RATE / (grid || { period }).period, beats, meter, bar, steady: Boolean(grid), onsets, bands, loudness, duration };
 }
 
+// How intense each tenth of a second of the song is, from 0 to 1, from how loud and how busy it is in
+// the seconds around. Compared with the rest of the song, so a quiet song has its high points, too.
+function songIntensity({ loudness, onsets, duration }) {
+  const busy = mean(onsets) || 1;
+  const sums = new Float64Array(loudness.length + 1);
+  for (let i = 0; i < loudness.length; i++) sums[i + 1] = sums[i] + 0.65 * loudness[i] + 0.35 * onsets[i] / busy;
+  const reach = Math.round(1.2 * FRAME_RATE);
+  const values = Float32Array.from({ length: Math.max(1, Math.ceil(duration * 10)) }, (_, k) => {
+    const middle = Math.min(loudness.length, Math.max(0, Math.round(frameAt(k / 10))));
+    const from = Math.max(0, middle - reach);
+    const to = Math.min(loudness.length, middle + reach);
+    return to > from ? (sums[to] - sums[from]) / (to - from) : 0;
+  });
+  const sorted = [...values].sort((a, b) => a - b);
+  const high = sorted[Math.floor(sorted.length * 0.95)];
+  const low = Math.min(sorted[Math.floor(sorted.length * 0.1)], high * 0.6); // an even song stays fairly even
+  return values.map((value) => (high > 1e-6 ? Math.max(0, Math.min(1, (value - low) / (high - low))) : 0));
+}
+
 // ---------------------------------------------------------------- making a level
 
 const LEFT = 0;
@@ -669,5 +688,5 @@ function createScore(blocks, level = null) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { ANALYSIS_RATE, COLUMNS, ROWS, LEVELS, createRandom, analyseSong, makeLevel, createScore, multiplierFor };
+  module.exports = { ANALYSIS_RATE, COLUMNS, ROWS, LEVELS, createRandom, analyseSong, songIntensity, makeLevel, createScore, multiplierFor };
 }

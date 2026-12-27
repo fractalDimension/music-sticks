@@ -37,6 +37,7 @@ Levels are best for songs with a clear, steady beat. Songs that speed up and slo
 - `beats.js`: finds the beat and makes levels. `LEVELS` holds everything a difficulty changes.
 - `demo.js`: the included song, made of plain waves.
 - `songs.js`: reading, remembering and playing songs. `player.time()` is the clock for everything.
+- `sky.js`: the sky, stars and hills, which follow how intense the song is.
 - `game.js`: the stage, blocks, sabers, menus and headset.
 - `vendor/three.min.js`: three.js 0.188.0, bundled as a plain script. There is no build step.
 

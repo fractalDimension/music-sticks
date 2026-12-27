@@ -1,8 +1,8 @@
 'use strict';
 /* global THREE, LEVELS, makeLevel, createScore, multiplierFor */
-/* global songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
+/* global DEMO, createSky, songIntensity, songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
 
-const VERSION = '0.5.0';              // the same as in index.html
+const VERSION = '0.6.0';              // the same as in index.html
 const EYE_HEIGHT = 1.6;              // metres, laptop only; the headset knows the real height
 const VR_LIFT = 0.15;                // metres added to the real height in a headset
 const HIT_Z = -1.25;                 // where a block is on its beat: at the outer part of a held-out saber
@@ -59,7 +59,6 @@ document.body.prepend(renderer.domElement);
 const canvas = renderer.domElement;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x080b16);
 scene.fog = new THREE.Fog(0x080b16, 14, 34);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x55607a, 2.6));
 const lamp = new THREE.DirectionalLight(0xffffff, 1.4);
@@ -129,18 +128,10 @@ sun.renderOrder = -1;                // behind everything
 scene.add(sun);
 {
   const track = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 40).rotateX(-Math.PI / 2).translate(0, 0, -19), new THREE.MeshBasicMaterial({ color: 0x10162a }));
-  const places = [];
-  for (let i = 0; i < 260; i++) {
-    const side = Math.random() * Math.PI - Math.PI / 2;
-    const up = Math.random() ** 1.5 * 1.2;
-    places.push(55 * Math.sin(side) * Math.cos(up), 1.5 + 55 * Math.sin(up), -55 * Math.cos(side) * Math.cos(up));
-  }
-  const stars = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(places, 3)),
-    new THREE.PointsMaterial({ color: 0x8f9ac4, size: 2, sizeAttenuation: false, fog: false }));
-  stars.renderOrder = -2;
-  scene.add(track, stars);
+  scene.add(track);
 }
 
+const sky = createSky(scene);
 const postHeights = new Float32Array(POSTS).fill(0.6);
 function placePosts() {
   for (let i = 0; i < POSTS; i++) {
@@ -163,12 +154,14 @@ function updateStage(time, dt) {
   let i = round.beat || 0;
   if (i && beats[i] > time) i = 0;
   while (i < beats.length - 1 && beats[i + 1] <= time) i += 1;
+  const startsBar = i !== round.beat && (i - bar + meter) % meter === 0;
   round.beat = i;
   const isFirst = (beat) => (beat - bar + meter) % meter === 0;
   const since = time - beats[i];
   const light = since < 0 ? 0 : Math.exp(-since * 6) * (isFirst(i) ? 1 : 0.5);
   pulse.color.lerpColors(DIM, BRIGHT, light);
   sun.material.color.setScalar(0.6 + 0.3 * light);
+  sky.update(dt, { intensity: round.intensity, time, glow: light, bar: startsBar });
 
   // The lines come with the blocks, so you can see where the next beats are.
   let shown = 0;
@@ -633,7 +626,7 @@ function updateCubes(cubes, now) {
 // ---------------------------------------------------------------- what is going on
 
 let state = 'menu';                  // 'menu', 'playing' or 'paused'
-let selected = songs[0];
+let selected = DEMO;
 let difficulty = LEVELS[memory.get('level')] ? memory.get('level') : 'easy';
 let round = null;
 let lastResult = null;
@@ -702,6 +695,7 @@ async function startRound() {
   say('');
   round = {
     song, buffer: ready.buffer, level: LEVELS[difficulty], difficulty, canFail,
+    intensity: songIntensity(song.analysis),
     end: Math.min(song.analysis.duration + 0.5, blocks[blocks.length - 1].time + 4),
     blocks: blocks.map((block) => ({
       ...block, x: columnX(block),
@@ -1105,7 +1099,7 @@ function drawMenu() {
       remove.setAttribute('aria-label', `Remove ${song.name}`);
       remove.disabled = Boolean(busy);
       remove.addEventListener('click', async () => {
-        if (selected === song) selected = songs[0];
+        if (selected === song) selected = DEMO;
         await removeSong(song);
         drawMenu();
       });
@@ -1114,6 +1108,9 @@ function drawMenu() {
     return item;
   }));
   list.scrollTop = top;
+  const chosen = list.querySelector('[aria-pressed=true]');
+  if (chosen && selected !== drawMenu.shown) chosen.scrollIntoView({ block: 'nearest' });
+  drawMenu.shown = selected;
   for (const button of $('levels').children) {
     button.setAttribute('aria-pressed', button.dataset.level === difficulty);
     button.disabled = Boolean(busy);
@@ -1214,6 +1211,7 @@ function frame(milliseconds) {
   } else if (state === 'playing') updateLaptop(now, dt);
   if (state === 'playing') updateRound(dt);
   else if (inVr()) updateCubes(state === 'menu' ? menuCubes : pauseCubes, now);
+  if (state === 'menu') sky.update(dt);
   updateHalves(dt);
   renderer.render(scene, camera);
 }

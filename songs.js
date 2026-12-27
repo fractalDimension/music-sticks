@@ -53,13 +53,15 @@ const store = {
 // ---------------------------------------------------------------- the list
 
 const DEMO = { id: 'demo', name: 'First Sparks', demo: true };
-const songs = [DEMO];                // { id, name, file, analysis }
+const songs = [DEMO];                // { id, name, file, analysis }, in the order of the alphabet
+const sortSongs = () => songs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) || (a.added || 0) - (b.added || 0));
 
 async function loadSongs() {
   try {
     await store.open();
     const saved = await store.run('readonly', (table) => table.getAll());
-    if (saved) songs.push(...saved.sort((a, b) => a.added - b.added));
+    if (saved) songs.push(...saved);
+    sortSongs();
   } catch (error) { console.warn('The saved songs could not be read:', error); }
 }
 
@@ -125,6 +127,7 @@ async function addSong(file, onProgress) {
     throw new Error(`This browser can't read the sound of “${file.name}”. Try an MP3.`);
   }
   songs.push(song);
+  sortSongs();
   try {
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     await store.run('readwrite', (table) => table.put(song));
