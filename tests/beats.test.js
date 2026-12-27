@@ -45,6 +45,36 @@ test('follows a band that speeds up', () => {
   assert.ok(off.filter((x) => x < 0.04).length > off.length * 0.95, `off by ${Math.max(...off)}`);
 });
 
+test('hears a waltz as three beats to the bar', () => {
+  const beat = 60 / 150;
+  const samples = new Float32Array(30 * ANALYSIS_RATE);
+  const tone = (time, length, hz, volume) => {
+    for (let i = 0; i < length * ANALYSIS_RATE; i++) {
+      const at = Math.round(time * ANALYSIS_RATE) + i;
+      if (at < samples.length) samples[at] += volume * Math.exp(-i / ANALYSIS_RATE * 6) * Math.sin(2 * Math.PI * hz * i / ANALYSIS_RATE);
+    }
+  };
+  const chords = [[440, 554, 659], [494, 587, 740], [415, 494, 659], [440, 554, 659]];
+  for (let k = 0; k * beat < 29; k++) {
+    if (k % 3 === 0) tone(0.5 + k * beat, beat, 70, 0.5);
+    for (const hz of chords[Math.floor(k / 3) % 4]) tone(0.5 + k * beat, beat, hz, 0.12);
+  }
+  const song = finish(analyseSong(samples));
+  assert.equal(song.meter, 3);
+  const bars = (song.beats[song.bar] - 0.5) / (3 * beat);
+  assert.ok(Math.abs(bars - Math.round(bars)) < 0.05, `the bar starts ${bars} bars in`);
+});
+
+test('puts blocks on the sound when the players do not keep an even beat', () => {
+  const random = createRandom(5);
+  const truth = [0.5];
+  while (truth[truth.length - 1] < 58) truth.push(truth[truth.length - 1] + 60 / (112 + 14 * Math.sin(truth[truth.length - 1] / 5)) + 0.03 * (random() - 0.5));
+  const song = finish(analyseSong(drums(truth, 60)));
+  assert.equal(song.steady, false);
+  const off = makeLevel(song, 'easy').blocks.map((block) => Math.min(...truth.map((time) => Math.abs(time - block.time))));
+  assert.ok(off.filter((x) => x < 0.02).length > off.length * 0.9, `${off.filter((x) => x < 0.02).length} of ${off.length} on a sound`);
+});
+
 const demo = finish(analyseSong(finish(createDemoSong(ANALYSIS_RATE))));
 
 test('finds the beat and the bars of the song that comes with the game', () => {
@@ -67,7 +97,7 @@ for (let seed = 1; seed <= 12; seed++) {
 for (const [name, level] of Object.entries(LEVELS)) {
   test(`${name} levels can be played`, () => {
     for (const song of songs) {
-      const blocks = makeLevel(song, name);
+      const { blocks, bombs, walls } = makeLevel(song, name);
       assert.ok(blocks.length > 10, `only ${blocks.length} blocks`);
       const hands = [null, null];
       let before = null;
@@ -83,13 +113,26 @@ for (const [name, level] of Object.entries(LEVELS)) {
         }
         if (before && !(block.double && before.double && block.time === before.time)) assert.ok(block.time - before.time >= level.gap - 1e-9);
         hands[block.hand] = before = block;
+        const wall = walls.find(({ from, to }) => block.time > from - 0.3 && block.time < to + 0.3);
+        if (wall && wall.kind === 'high') assert.ok(block.row < 2, 'no block inside a high wall');
+        else if (wall) assert.equal(block.hand, wall.kind === 'left' ? 1 : 0, 'no block inside a wall');
+      }
+      walls.forEach((wall, i) => {
+        assert.ok(wall.from < wall.to);
+        if (i) assert.ok(wall.from - walls[i - 1].to >= 1.9, 'time to move back');
+      });
+      for (const bomb of bombs) {
+        assert.ok(!walls.some(({ from, to }) => bomb.time > from - 0.3 && bomb.time < to + 0.3), 'no bomb at a wall');
+        for (const block of blocks) {
+          if ((block.column < 2) === (bomb.column < 2)) assert.ok(Math.abs(block.time - bomb.time) >= 0.3, 'room to swing');
+        }
       }
     }
   });
 }
 
 test('harder levels have more blocks, and the same song gives the same level', () => {
-  const count = (name) => makeLevel(demo, name).length;
+  const count = (name) => makeLevel(demo, name).blocks.length;
   assert.ok(count('easy') < count('medium') && count('medium') < count('hard'));
   assert.deepEqual(makeLevel(demo, 'hard'), makeLevel(demo, 'hard'));
 });
@@ -97,7 +140,7 @@ test('harder levels have more blocks, and the same song gives the same level', (
 test('silence and very short sounds give no blocks and no errors', () => {
   for (const seconds of [0, 0.01, 0.5, 20]) {
     const song = finish(analyseSong(new Float32Array(seconds * ANALYSIS_RATE)));
-    for (const name of Object.keys(LEVELS)) assert.equal(makeLevel(song, name).length, 0);
+    for (const name of Object.keys(LEVELS)) assert.deepEqual(makeLevel(song, name), { blocks: [], bombs: [], walls: [] });
   }
 });
 
@@ -108,4 +151,22 @@ test('a perfect round scores 100 percent, and a miss ends the streak', () => {
   assert.equal(score.stars(), 3);
   score.fail('missed');
   assert.deepEqual([score.combo, score.longest, score.missed], [0, 50, 1]);
+});
+
+test('energy only runs out when failing is allowed', () => {
+  const safe = createScore(50);
+  const risky = createScore(50, LEVELS.hard);
+  for (let i = 0; i < 20; i++) { safe.fail('missed'); risky.fail('bombs'); }
+  risky.hit(1);
+  assert.deepEqual([safe.over, risky.over], [false, true]);
+  const saved = createScore(50, LEVELS.easy);
+  for (let i = 0; i < 100; i++) { saved.fail('missed'); saved.hit(1); saved.hit(1); }
+  assert.equal(saved.over, false);
+});
+
+test('the included song has walls and bombs', () => {
+  for (const name of ['medium', 'hard']) {
+    const { bombs, walls } = makeLevel(demo, name);
+    assert.ok(bombs.length > 1 && walls.length > 1, `${bombs.length} bombs, ${walls.length} walls`);
+  }
 });

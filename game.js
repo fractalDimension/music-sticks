@@ -2,7 +2,7 @@
 /* global THREE, LEVELS, makeLevel, createScore, multiplierFor */
 /* global songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
 
-const VERSION = '0.1.0';
+const VERSION = '0.4.0';
 const EYE_HEIGHT = 1.6;              // metres, laptop only; the headset knows the real height
 const VR_LIFT = 0.15;                // metres added to the real height in a headset
 const HIT_Z = -0.95;                 // where a block is on its beat: in the middle of a held-out saber
@@ -14,9 +14,14 @@ const REACH = 0.25;                  // half the size that can be hit, a little 
 const SABER = { from: 0.08, to: 1.05 }; // metres from the hand
 const SLOWEST_CUT = 1.2;             // metres per second at the tip; slower touches do nothing
 const LEAD_IN = 2.5;                 // seconds before the song starts
+const BOMB = 0.13;                   // the radius of a bomb
+const WALL = { half: 1.3, middle: 0.1, above: 0.4, high: 0.28 }; // metres: from the middle to the outer edge,
+                                     // how far over the middle, how far over the eyes, and how low to duck
+const HEAD = 0.06;                   // how near the eyes may come to a wall
+const WALL_DRAIN = 2.5;              // how many misses a second in a wall costs
+const LEAN = { side: 0.45, down: 0.5, speed: 9 }; // laptop only
 const REWIND = 2;                    // seconds that a song goes back after a pause
 const HAND_COLORS = [0xff6a22, 0x1fa8ff];
-const HOLD_TO_QUIT = 1;              // seconds
 
 const $ = (id) => document.getElementById(id);
 const options = new URLSearchParams(location.search);
@@ -43,9 +48,9 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x080b16);
 scene.fog = new THREE.Fog(0x080b16, 14, 34);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x55607a, 2.6));
-const sun = new THREE.DirectionalLight(0xffffff, 1.4);
-sun.position.set(0.5, 1, 1.5);
-scene.add(sun);
+const lamp = new THREE.DirectionalLight(0xffffff, 1.4);
+lamp.position.set(0.5, 1, 1.5);
+scene.add(lamp);
 const rig = new THREE.Group();       // the player's body; the camera and controllers are its children
 const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 60);
 rig.add(camera);
@@ -71,17 +76,102 @@ function createTexture(width, height, paint) {
   return texture;
 }
 
-// The track, and posts beside it. Violet, because orange and blue mean blocks.
-const pulse = new THREE.MeshBasicMaterial({ color: 0x4a3a8a });
+// The stage: a track with a line for each beat, posts that rise with the loudness, and a far sun
+// that glows on the beat. All violet, because orange and blue mean blocks, and nothing block-shaped.
+const DIM = new THREE.Color(0x3a2d70);
+const BRIGHT = new THREE.Color(0xa58bff);
+const POSTS = 14;
+const LINES = 32;
+const box = new THREE.BoxGeometry(1, 1, 1);
+const pulse = new THREE.MeshBasicMaterial({ color: DIM });
+const addStage = (geometry, material, count) => {
+  const mesh = new THREE.InstancedMesh(geometry, material, count);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  return mesh;
+};
+const edges = addStage(box, pulse, 2);
+[-1.07, 1.07].forEach((x, i) => edges.setMatrixAt(i, tmpM.makeScale(0.05, 0.04, 40).setPosition(x, 0.02, -19)));
+const posts = addStage(box, pulse, POSTS);
+const beatLines = addStage(box, new THREE.MeshBasicMaterial({ color: 0x5a48a8 }), LINES);
+beatLines.count = 0;
+const sun = new THREE.Mesh(new THREE.CircleGeometry(9, 48), new THREE.MeshBasicMaterial({
+  fog: false, transparent: true, depthWrite: false,
+  map: createTexture(256, 256, (ctx) => {
+    const shade = ctx.createLinearGradient(0, 0, 0, 256);
+    shade.addColorStop(0, '#b9a4ff');
+    shade.addColorStop(0.45, '#6a4fc0');
+    shade.addColorStop(0.75, '#1c1738');
+    shade.addColorStop(1, '#080b16');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillStyle = '#080b16';
+    for (let i = 0; i < 6; i++) ctx.fillRect(0, 120 + i * 17, 256, 2 + i * 1.6);
+  }),
+}));
+sun.position.set(0, 4.5, -50);
+sun.renderOrder = -1;                // behind everything
+scene.add(sun);
 {
   const track = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 40).rotateX(-Math.PI / 2).translate(0, 0, -19), new THREE.MeshBasicMaterial({ color: 0x10162a }));
-  const pieces = [];
-  for (const x of [-1.07, 1.07]) pieces.push([x, 0.02, -19, 0.05, 0.04, 40]);
-  for (let z = -4; z > -34; z -= 5) for (const x of [-3.2, 3.2]) pieces.push([x, 1.1, z, 0.07, 2.2, 0.07]);
-  const lines = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), pulse, pieces.length);
-  pieces.forEach(([x, y, z, sx, sy, sz], i) => lines.setMatrixAt(i, tmpM.makeScale(sx, sy, sz).setPosition(x, y, z)));
-  lines.frustumCulled = false;
-  scene.add(track, lines);
+  const places = [];
+  for (let i = 0; i < 260; i++) {
+    const side = Math.random() * Math.PI - Math.PI / 2;
+    const up = Math.random() ** 1.5 * 1.2;
+    places.push(55 * Math.sin(side) * Math.cos(up), 1.5 + 55 * Math.sin(up), -55 * Math.cos(side) * Math.cos(up));
+  }
+  const stars = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(places, 3)),
+    new THREE.PointsMaterial({ color: 0x8f9ac4, size: 2, sizeAttenuation: false, fog: false }));
+  stars.renderOrder = -2;
+  scene.add(track, stars);
+}
+
+const postHeights = new Float32Array(POSTS).fill(0.6);
+function placePosts() {
+  for (let i = 0; i < POSTS; i++) {
+    const height = postHeights[i];
+    posts.setMatrixAt(i, tmpM.makeScale(0.07, height, 0.07).setPosition(i % 2 ? 3.2 : -3.2, height / 2, -4 - (i >> 1) * 4.5));
+  }
+  posts.instanceMatrix.needsUpdate = true;
+}
+function calmStage() {
+  pulse.color.copy(DIM);
+  sun.material.color.setScalar(0.6);
+  beatLines.count = 0;
+  postHeights.fill(0.6);
+  placePosts();
+}
+calmStage();
+
+function updateStage(time, dt) {
+  const { beats, bar, meter, loudness, duration } = round.song.analysis;
+  let i = round.beat || 0;
+  if (i && beats[i] > time) i = 0;
+  while (i < beats.length - 1 && beats[i + 1] <= time) i += 1;
+  round.beat = i;
+  const isFirst = (beat) => (beat - bar + meter) % meter === 0;
+  const since = time - beats[i];
+  const light = since < 0 ? 0 : Math.exp(-since * 6) * (isFirst(i) ? 1 : 0.5);
+  pulse.color.lerpColors(DIM, BRIGHT, light);
+  sun.material.color.setScalar(0.6 + 0.3 * light);
+
+  // The lines come with the blocks, so you can see where the next beats are.
+  let shown = 0;
+  for (let k = Math.max(0, i - 1); k < beats.length && shown < LINES; k++) {
+    const z = blockZ({ time: beats[k] }, time);
+    if (z < -34) break;
+    if (z < 0.8) beatLines.setMatrixAt(shown++, tmpM.makeScale(2.1, 0.008, isFirst(k) ? 0.07 : 0.025).setPosition(0, 0.006, z));
+  }
+  beatLines.count = shown;
+  beatLines.instanceMatrix.needsUpdate = true;
+
+  // Loudness runs away from the player along the posts.
+  for (let k = 0; k < POSTS; k++) {
+    const at = Math.floor((time - (k >> 1) * 0.06) / duration * loudness.length);
+    const height = 0.4 + 0.8 * Math.min(2.2, loudness[at] || 0);
+    postHeights[k] += (height - postHeights[k]) * Math.min(1, dt * (height > postHeights[k] ? 25 : 6));
+  }
+  placePosts();
 }
 
 // ---------------------------------------------------------------- blocks
@@ -102,6 +192,39 @@ const arrowMesh = new THREE.InstancedMesh(new THREE.ShapeGeometry(arrowShape).tr
 const colors = HAND_COLORS.map((hex) => new THREE.Color(hex));
 for (const mesh of [blockMesh, arrowMesh]) { mesh.frustumCulled = false; mesh.count = 0; scene.add(mesh); }
 for (let i = 0; i < MAX_BLOCKS; i++) blockMesh.setColorAt(i, colors[0]);
+
+// Bombs and walls are both pink, a colour that nothing else has: keep away.
+const DANGER = 0xff3d9a;
+const bombMesh = (() => {
+  // A dark ball with spikes, in one shape, so that all bombs take one draw call.
+  const places = [];
+  const shades = [];
+  const add = (geometry, hex) => {
+    const plain = geometry.index ? geometry.toNonIndexed() : geometry;
+    const color = new THREE.Color(hex);
+    places.push(...plain.attributes.position.array);
+    for (let i = 0; i < plain.attributes.position.count; i++) shades.push(color.r, color.g, color.b);
+  };
+  add(new THREE.IcosahedronGeometry(BOMB * 0.72, 1), 0x39415c);
+  const corners = new THREE.IcosahedronGeometry(1, 0).attributes.position;
+  const seen = new Set();
+  for (let i = 0; i < corners.count; i++) {
+    const way = new THREE.Vector3().fromBufferAttribute(corners, i);
+    const key = way.toArray().map((v) => v.toFixed(2)).join();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    add(new THREE.ConeGeometry(0.03, 0.1, 5).translate(0, BOMB * 0.72 + 0.035, 0).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), way)), DANGER);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(places, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(shades, 3));
+  geometry.computeVertexNormals();
+  return addStage(geometry, new THREE.MeshLambertMaterial({ vertexColors: true }), 16);
+})();
+// Walls are only lines, so the gaps cost nothing to draw and you can see what comes behind.
+const wallMesh = addStage(box, new THREE.MeshBasicMaterial({ color: DANGER }), 96);
+function hideDangers() { bombMesh.count = wallMesh.count = 0; }
+hideDangers();
 
 // Cut blocks fall apart in two halves.
 const MAX_HALVES = 24;
@@ -253,7 +376,8 @@ function crosses(saber, x, y, z, zBefore, reach) {
 
 const font = (size, weight = 700) => `${weight} ${size}px system-ui, sans-serif`;
 const PLAY = 'M28 14L86 50L28 86Z';
-const STOP = 'M20 20H80V80H20Z';
+const HOUSE = 'M50 12L92 50H80V86H59V62H41V86H20V50H8Z';
+const HEART = 'M50 88L14 50C-2 30 14 10 32 12C41 13 47 19 50 26C53 19 59 13 68 12C86 10 102 30 86 50Z';
 const PAUSE = 'M18 8H42V92H18ZM58 8H82V92H58Z';
 function drawPath(ctx, path, x, y, size, color) {
   ctx.save();
@@ -272,8 +396,8 @@ function drawStar(ctx, x, y, radius, color) {
   ctx.fillStyle = color;
   ctx.fill();
 }
-// A right controller, seen from above, with the pushed-in stick or the upper button (B, and Y on the left) lit.
-function drawController(ctx, part, x, y, size) {
+// A right controller, seen from above, with the stick lit and an arrow for pushing it in.
+function drawController(ctx, x, y, size) {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(size / 100, size / 100);
@@ -282,13 +406,12 @@ function drawController(ctx, part, x, y, size) {
   ctx.fill(new Path2D('M25 20Q25 2 40 2H60Q75 2 75 20Q50 13 25 20Z'));
   ctx.fillStyle = '#2b3145';
   ctx.fill(new Path2D('M17 57A33 33 0 1 1 74 80L76 99H50L49 90A33 33 0 0 1 17 57Z'));
-  for (const [name, cx, cy] of [['stick', 70, 42], ['upper', 39, 42], ['lower', 55, 66]]) dot(cx, cy, name === part ? 17 : 8, name === part ? '#ffffff' : '#77809a');
+  dot(39, 42, 8, '#77809a');
+  dot(55, 66, 8, '#77809a');
+  dot(70, 42, 17, '#ffffff');
+  ctx.translate(70, 42);
   ctx.fillStyle = '#0d1222';
-  if (part === 'stick') { ctx.translate(70, 42); ctx.fill(new Path2D('M-4 -11H4V0H11L0 12L-11 0H-4Z')); } else {
-    ctx.font = font(24, 800);
-    ctx.textAlign = 'center';
-    ctx.fillText('B', 39, 51);
-  }
+  ctx.fill(new Path2D('M-4 -11H4V0H11L0 12L-11 0H-4Z'));
   ctx.restore();
 }
 
@@ -321,25 +444,29 @@ function showCounter(counter, big, small) {
     ctx.fillText(small, 128, 110);
   });
 }
+const energyBar = new THREE.Mesh(new THREE.PlaneGeometry(2, 0.09), new THREE.MeshBasicMaterial({ color: 0x2a3453, fog: false }));
+const energyFill = new THREE.Mesh(new THREE.PlaneGeometry(1.96, 0.055), new THREE.MeshBasicMaterial({ fog: false }));
+energyFill.position.z = 0.01;
+energyBar.add(energyFill);
+energyBar.visible = false;
+scene.add(energyBar);
 function updateCounters() {
   const { score } = round;
+  const share = Math.max(0.001, score.energy);
+  energyBar.position.set(0, round.eyes + 0.55, -6);
+  energyFill.scale.x = share;
+  energyFill.position.x = -0.98 * (1 - share);
+  energyFill.material.color.setHex(share < 0.25 ? DANGER : 0x59e08a);
   showCounter(counters[0], score.combo, `×${multiplierFor(score.combo)}`);
   showCounter(counters[1], score.points, `${Math.round(100 * score.cut / Math.max(1, score.cut + score.bad + score.missed))}%`);
 }
 
-const pauseSign = createPanel(0.5, 0.5, 512);
-pauseSign.mesh.material.depthTest = false;
-pauseSign.mesh.renderOrder = 10;
+const pauseSign = createPanel(0.7, 0.35, 512);
 pauseSign.texture.repaint((ctx) => {
   ctx.fillStyle = '#4d5a80';
-  ctx.beginPath();
-  ctx.roundRect ? ctx.roundRect(0, 0, 512, 512, 60) : ctx.rect(0, 0, 512, 512);
-  ctx.fill();
-  drawPath(ctx, PAUSE, 186, 30, 140, '#ffd35c');
-  drawController(ctx, 'stick', 50, 200, 190);
-  drawPath(ctx, PLAY, 90, 405, 90, '#7dffa8');
-  drawController(ctx, 'upper', 272, 200, 190);
-  drawPath(ctx, STOP, 322, 410, 80, '#ff9a9a');
+  ctx.fillRect(0, 0, 512, 256);
+  drawPath(ctx, PAUSE, 30, 53, 150, '#ffd35c');
+  drawController(ctx, 270, 38, 180);  // pushing a stick in goes on, too
 });
 
 // ---------------------------------------------------------------- choosing in the headset
@@ -349,19 +476,35 @@ const menuPanel = createPanel(1.7, 0.85, 1024);
 const CUBE = 0.2;
 // All in one row: a swing usually comes from above, and must not go through another cube first.
 const menuCubes = [
-  { x: -0.25, paint: (ctx) => drawDots(ctx, 1), run: () => chooseLevel('easy'), lit: () => difficulty === 'easy' },
-  { x: 0, paint: (ctx) => drawDots(ctx, 2), run: () => chooseLevel('medium'), lit: () => difficulty === 'medium' },
-  { x: 0.25, paint: (ctx) => drawDots(ctx, 3), run: () => chooseLevel('hard'), lit: () => difficulty === 'hard' },
-  { x: -0.85, paint: (ctx) => { ctx.translate(100, 0); ctx.scale(-1, 1); drawNext(ctx); }, run: () => stepSong(-1), when: () => songs.length > 1 },
-  { x: -0.6, paint: drawNext, run: () => stepSong(1), when: () => songs.length > 1 },
-  { x: 0.65, paint: (ctx) => drawPath(ctx, PLAY, 5, 5, 90, '#0a8f45'), run: () => startRound() },
+  { x: -0.4, paint: (ctx) => drawDots(ctx, 1), run: () => chooseLevel('easy'), lit: () => difficulty === 'easy' },
+  { x: -0.15, paint: (ctx) => drawDots(ctx, 2), run: () => chooseLevel('medium'), lit: () => difficulty === 'medium' },
+  { x: 0.1, paint: (ctx) => drawDots(ctx, 3), run: () => chooseLevel('hard'), lit: () => difficulty === 'hard' },
+  { x: 0.45, paint: (ctx) => drawPath(ctx, HEART, 8, 8, 84, '#d11f6d'), run: () => allowFailing(!canFail), lit: () => canFail },
+  { x: -0.95, paint: (ctx) => { ctx.translate(100, 0); ctx.scale(-1, 1); drawNext(ctx); }, run: () => stepSong(-1), when: () => songs.length > 1 },
+  { x: -0.7, paint: drawNext, run: () => stepSong(1), when: () => songs.length > 1 },
+  { x: 0.8, paint: (ctx) => drawPath(ctx, PLAY, 5, 5, 90, '#0a8f45'), run: () => startRound() },
 ];
+// While paused: go on, start the level again, or go back to the main menu.
+const pauseCubes = [
+  { x: -0.4, paint: drawRestart, run: () => restart() },
+  { x: 0, paint: (ctx) => drawPath(ctx, PLAY, 5, 5, 90, '#0a8f45'), run: () => resume() },
+  { x: 0.4, paint: (ctx) => drawPath(ctx, HOUSE, 8, 8, 84, '#0d1222'), run: () => leaveRound() },
+];
+const allCubes = [...menuCubes, ...pauseCubes];
+function drawRestart(ctx) {          // an arrow that goes around
+  ctx.strokeStyle = '#0d1222';
+  ctx.lineWidth = 12;
+  ctx.beginPath();
+  ctx.arc(50, 52, 28, -0.6, Math.PI * 1.5);
+  ctx.stroke();
+  drawPath(ctx, 'M50 4L76 24L50 44Z', 0, 0, 100, '#0d1222');
+}
 function drawDots(ctx, count) {
   ctx.fillStyle = '#0d1222';
   for (let i = 0; i < count; i++) { ctx.beginPath(); ctx.arc(50 + (i - (count - 1) / 2) * 27, 50, 11, 0, 7); ctx.fill(); }
 }
 function drawNext(ctx) { drawPath(ctx, 'M34 18L70 50L34 82V62L46 50L34 38Z', 0, 0, 100, '#0d1222'); }
-for (const cube of menuCubes) {
+for (const cube of allCubes) {
   const texture = createTexture(128, 128, (ctx) => {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, 128, 128);
@@ -372,7 +515,7 @@ for (const cube of menuCubes) {
   cube.mesh.visible = false;
   scene.add(cube.mesh);
 }
-let menuReadyAt = 0;                 // a while after a song, so that the last swing chooses nothing
+let menuReadyAt = 0;                 // a while after a song or a pause, so that the last swing chooses nothing
 
 function paintMenuPanel() {
   menuPanel.texture.repaint((ctx) => {
@@ -389,12 +532,17 @@ function paintMenuPanel() {
       ctx.fillRect(262, 250, 500 * busy.progress, 24);
     } else if (lastResult) {
       const { score } = lastResult;
-      for (let i = 0; i < 3; i++) drawStar(ctx, 392 + i * 120, 205, 50, i < score.stars() ? '#ffd35c' : '#34406a');
+      if (lastResult.failed) {
+        drawPath(ctx, HEART, 457, 150, 110, '#8a93ad');
+        drawPath(ctx, 'M46 8L58 34L42 48L60 66L50 92L36 66L52 50L34 32Z', 457, 150, 110, '#1a2340'); // a crack
+      } else for (let i = 0; i < 3; i++) drawStar(ctx, 392 + i * 120, 205, 50, i < score.stars() ? '#ffd35c' : '#34406a');
+      ctx.fillStyle = '#ffffff';
       ctx.font = font(84);
       ctx.fillText(score.points, 512, 360);
       ctx.fillStyle = '#b9c3dc';
       ctx.font = font(40, 500);
-      ctx.fillText(`${score.cut} of ${lastResult.blocks} cut, longest streak ${score.longest}`, 512, 440);
+      ctx.fillText(`${score.cut} of ${lastResult.blocks} cut, longest streak ${score.longest}`, 512, 420);
+      ctx.fillText(describeHits(score), 512, 475);
     } else {
       const best = bestScore(selected, difficulty);
       ctx.fillStyle = '#b9c3dc';
@@ -404,6 +552,11 @@ function paintMenuPanel() {
     }
   });
 }
+function describeHits({ bombs, walls }) {
+  const count = (number, what) => number && `${number} ${what}${number > 1 ? 's' : ''}`;
+  const hits = [count(bombs, 'bomb'), count(walls, 'wall')].filter(Boolean);
+  return hits.length ? `Hit ${hits.join(' and ')}` : '';
+}
 function shorten(ctx, text, width) {
   if (ctx.measureText(text).width <= width) return text;
   let end = text.length;
@@ -411,10 +564,11 @@ function shorten(ctx, text, width) {
   return `${text.slice(0, end)}…`;
 }
 
-function updateMenuCubes(now) {
+function updateCubes(cubes, now) {
   const eyes = eyeHeight();
   menuPanel.mesh.position.set(0, eyes - 0.05, -2.4);
-  for (const cube of menuCubes) {
+  pauseSign.mesh.position.set(0, eyes - 0.05, -1.5);
+  for (const cube of cubes) {
     const { mesh } = cube;
     mesh.visible = !busy && now > menuReadyAt && (!cube.when || cube.when());
     if (!mesh.visible) continue;
@@ -423,12 +577,14 @@ function updateMenuCubes(now) {
     mesh.position.set(cube.x, eyes - 0.45, -0.85);
     for (const saber of sabers) {
       if (saber.velocity.length() < SLOWEST_CUT) continue;
+      // Only up or down: on the way to a cube at the side, a saber sweeps through its neighbours.
+      if (Math.abs(saber.velocity.y) < Math.abs(saber.velocity.x)) continue;
       if (!crosses(saber, mesh.position.x, mesh.position.y, mesh.position.z, mesh.position.z, CUBE / 2 + 0.03)) continue;
       const direction = saber.velocity.clone().setZ(0).normalize();
       throwHalves(mesh.position, new THREE.Color(0xffffff), direction, saber.velocity.length());
       playEffect('cut');
       vibrate(saber.hand);
-      for (const other of menuCubes) other.mesh.visible = false;
+      for (const other of cubes) other.mesh.visible = false;
       menuReadyAt = now + 0.5;       // one swing chooses one thing
       cube.run();
       return;
@@ -446,6 +602,7 @@ let lastResult = null;
 let busy = null;                     // { progress } while a song is being read
 let menuNote = '';
 let offset = Number(memory.get('offset', 0)) || 0; // milliseconds that the player hears the song late
+let canFail = memory.get('canFail', false) === true;
 let autoplay = options.has('auto');  // plays by itself, to look at and to test
 
 const bestKey = (song, level) => `best.${song.id}.${level}`;
@@ -461,9 +618,24 @@ function setState(next) {
   $('paused').hidden = vr || state !== 'paused';
   pauseSign.mesh.visible = vr && state === 'paused';
   menuPanel.mesh.visible = vr && state === 'menu';
-  for (const cube of menuCubes) cube.mesh.visible = false;
+  for (const cube of allCubes) cube.mesh.visible = false;
   for (const { mesh } of counters) mesh.visible = state !== 'menu';
+  energyBar.visible = state !== 'menu' && round.canFail;
   if (state === 'menu') { drawMenu(); paintMenuPanel(); }
+}
+
+const columnX = ({ column }) => (column - 1.5) * COLUMN_WIDTH;
+
+// From the start of the song, with a new score.
+function beginRound() {
+  for (const thing of [...round.blocks, ...round.bombs, ...round.walls]) thing.done = false;
+  for (const saber of sabers) saber.past.length = 0;
+  Object.assign(round, { score: createScore(round.blocks.length, round.canFail ? round.level : null), first: 0, lastTime: null, beat: 0 });
+  if (inVr()) faceTrack(); else resetCamera();
+  round.eyes = eyeHeight();
+  updateCounters();
+  player.play(round.buffer, -LEAD_IN);
+  setState('playing');
 }
 
 async function startRound() {
@@ -485,35 +657,30 @@ async function startRound() {
     menuNote = 'This song could not be read.';
   }
   busy = null;
-  const blocks = ready ? makeLevel(song.analysis, difficulty) : [];
+  const { blocks, bombs, walls } = ready ? makeLevel(song.analysis, difficulty) : { blocks: [] };
   if (ready && !blocks.length) menuNote = 'No beat found in this song.';
   if (!blocks.length) { say(menuNote); setState('menu'); return; }
   say('');
-  const level = LEVELS[difficulty];
   round = {
-    song, buffer: ready.buffer, level, difficulty, score: createScore(blocks.length), first: 0, lastTime: null,
+    song, buffer: ready.buffer, level: LEVELS[difficulty], difficulty, canFail,
     end: Math.min(song.analysis.duration + 0.5, blocks[blocks.length - 1].time + 4),
     blocks: blocks.map((block) => ({
-      ...block, done: false,
-      x: (block.column - 1.5) * COLUMN_WIDTH,
+      ...block, x: columnX(block),
       // The way of the swing, across the block: down is 0 degrees.
       way: new THREE.Vector3(Math.sin(block.angle * Math.PI / 180), -Math.cos(block.angle * Math.PI / 180), 0),
       turn: new THREE.Quaternion().setFromAxisAngle(Z_AXIS, block.angle * Math.PI / 180),
     })),
+    bombs: bombs.map((bomb) => ({ ...bomb, x: columnX(bomb) })),
+    walls: walls.map((wall) => ({ ...wall })),
   };
-  if (inVr()) faceTrack();
-  round.eyes = eyeHeight();
-  for (const saber of sabers) saber.past.length = 0;
-  updateCounters();
-  player.play(round.buffer, -LEAD_IN);
-  setState('playing');
+  beginRound();
   if (document.hidden && !inVr()) pause();
 }
 
-function finishRound() {
-  player.stop(0.6);
+function finishRound(failed = false) {
+  if (failed) player.stop(1.2, 0.3); else player.stop(0.6);
   const { score, song } = round;
-  lastResult = { score, blocks: round.blocks.length, record: score.points > bestScore(song, round.difficulty) };
+  lastResult = { score, failed, blocks: round.blocks.length, record: !failed && score.points > bestScore(song, round.difficulty) };
   if (lastResult.record && !autoplay) memory.set(bestKey(song, round.difficulty), score.points);
   leaveRound();
   $('menu').scrollTop = 0;
@@ -522,9 +689,10 @@ function leaveRound() {
   player.stop();
   round = null;
   blockMesh.count = arrowMesh.count = 0;
-  pulse.color.set(0x4a3a8a);
+  hideDangers();
+  calmStage();
   menuReadyAt = performance.now() / 1000 + 1.2;
-  if (!inVr()) sabers.forEach(hideSaber);
+  if (!inVr()) { sabers.forEach(hideSaber); resetCamera(); }
   setState('menu');
 }
 
@@ -532,13 +700,10 @@ function pause() {
   if (state !== 'playing') return;
   round.pausedAt = songTime();
   player.stop();
+  menuReadyAt = performance.now() / 1000 + 0.7;
+  keys.clear();
+  if (inVr()) { blockMesh.count = arrowMesh.count = 0; hideDangers(); } // they would stand between you and the cubes
   setState('paused');
-  if (inVr()) {
-    const ahead = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
-    pauseSign.mesh.position.copy(headPosition()).addScaledVector(ahead, 1.2);
-    pauseSign.mesh.position.y -= 0.15;
-    pauseSign.mesh.lookAt(headPosition());
-  }
 }
 // Goes back a little. Blocks that were cut or missed stay so, and the others come again.
 function resume() {
@@ -549,6 +714,12 @@ function resume() {
   player.play(round.buffer, Math.max(-LEAD_IN, round.pausedAt + offset / 1000 - REWIND));
   setState('playing');
 }
+// The same level from its start, with a new score.
+function restart() {
+  if (state !== 'paused') return;
+  startAudio();
+  beginRound();
+}
 document.addEventListener('visibilitychange', () => { if (document.hidden && !inVr()) pause(); });
 
 // ---------------------------------------------------------------- a round
@@ -556,7 +727,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && !in
 const blockZ = (block, time) => HIT_Z - (block.time - time) * round.level.speed;
 const blockY = (block) => round.eyes - ROW_BELOW_EYES[block.row];
 
-function updateRound() {
+function updateRound(dt) {
   const { blocks, level, score } = round;
   const time = songTime();
   const before = round.lastTime === null ? time : round.lastTime;
@@ -586,14 +757,85 @@ function updateRound() {
   }
   blockMesh.count = arrowMesh.count = shown;
   blockMesh.instanceMatrix.needsUpdate = arrowMesh.instanceMatrix.needsUpdate = blockMesh.instanceColor.needsUpdate = true;
+  updateBombs(time, before);
+  updateWalls(time, dt);
   updateCounters();
-  updatePulse(time);
-  if (time > round.end) finishRound();
+  updateStage(time, dt);
+  if (round.canFail && score.over) finishRound(true);
+  else if (time > round.end) finishRound();
+}
+
+function updateBombs(time, before) {
+  let shown = 0;
+  for (const bomb of round.bombs) {
+    if (bomb.done) continue;
+    const z = blockZ(bomb, time);
+    if (z < -34 || shown >= bombMesh.instanceMatrix.count) break;
+    if (z > GONE_Z) { bomb.done = true; continue; }
+    const y = blockY(bomb);
+    // Any touch counts, however slow.
+    const saber = z > -2.6 && sabers.find((other) => other.active && crosses(other, bomb.x, y, z, blockZ(bomb, before), BOMB * 0.75));
+    if (saber) {
+      bomb.done = true;
+      round.score.fail('bombs');
+      throwHalves(tmpV.set(bomb.x, y, z).clone(), new THREE.Color(DANGER), new THREE.Vector3(0, 1, 0), 6);
+      playEffect('bomb', bomb.x * 0.6);
+      vibrate(saber.hand, 1, 200);
+      continue;
+    }
+    bombMesh.setMatrixAt(shown++, tmpM.makeRotationY(time * 1.5).setPosition(bomb.x, y, z));
+  }
+  bombMesh.count = shown;
+  bombMesh.instanceMatrix.needsUpdate = true;
+}
+
+function wallShape({ kind }) {
+  const { eyes } = round;
+  return {
+    left: kind === 'right' ? -WALL.middle : -WALL.half, right: kind === 'left' ? WALL.middle : WALL.half,
+    bottom: kind === 'high' ? eyes - WALL.high : 0.03, top: eyes + WALL.above,
+  };
+}
+function updateWalls(time, dt) {
+  const head = inVr() ? headPosition() : camera.position;
+  let shown = 0;
+  let inside = false;
+  const bar = (x, y, z, sx, sy, sz) => {
+    if (shown < wallMesh.instanceMatrix.count) wallMesh.setMatrixAt(shown++, tmpM.makeScale(sx, sy, sz).setPosition(x, y, z));
+  };
+  for (const wall of round.walls) {
+    if (wall.done && time > wall.to + 1) continue;
+    const near = blockZ({ time: wall.from }, time);
+    const far = Math.max(-36, blockZ({ time: wall.to }, time));
+    if (near < -34) break;
+    if (far > 0.8) continue;
+    const { left, right, bottom, top } = wallShape(wall);
+    const thick = 0.03;
+    for (const z of [near, far]) {
+      for (const y of [bottom, top]) bar((left + right) / 2, y, z, right - left, thick, thick);
+      for (const x of [left, right]) bar(x, (bottom + top) / 2, z, thick, top - bottom, thick);
+    }
+    for (const x of [left, right]) for (const y of [bottom, top]) bar(x, y, (near + far) / 2, thick, thick, near - far);
+    for (let k = 1; k < 5; k++) bar(left + (right - left) * k / 5, (bottom + top) / 2, near, 0.015, top - bottom, 0.015);
+    if (head.z < near && head.z > far && head.x > left - HEAD && head.x < right + HEAD && head.y > bottom - HEAD) {
+      inside = true;
+      if (!wall.done) {
+        wall.done = true;            // it breaks the streak only once
+        round.score.fail('walls');
+        playEffect('wall');
+        for (const { hand } of sabers) vibrate(hand, 0.8, 150);
+      } else round.score.drain(WALL_DRAIN * dt);
+    }
+  }
+  wallMesh.count = shown;
+  wallMesh.instanceMatrix.needsUpdate = true;
+  wallMesh.material.color.setHex(inside ? 0xffffff : DANGER);
 }
 
 function tryToCut(block, position, zBefore) {
   for (const saber of sabers) {
     if (!saber.active && !block.double) continue;
+    if (block.double && saber.hand !== block.hand) continue; // side by side, the sabers easily brush the other block
     if (saber.past.length < 2 || !crosses(saber, position.x, position.y, position.z, zBefore, REACH)) continue;
     const across = tmpV.copy(saber.velocity).setZ(0);
     const speed = across.length();
@@ -612,20 +854,6 @@ function tryToCut(block, position, zBefore) {
   return false;
 }
 
-// The lines light up on each beat, the strongest at the start of a bar.
-const DIM = new THREE.Color(0x3a2d70);
-const BRIGHT = new THREE.Color(0xa58bff);
-function updatePulse(time) {
-  const { beats, bar } = round.song.analysis;
-  let i = round.beat || 0;
-  if (i && beats[i] > time) i = 0;
-  while (i < beats.length - 1 && beats[i + 1] <= time) i += 1;
-  round.beat = i;
-  const since = time - beats[i];
-  const light = since < 0 ? 0 : Math.exp(-since * 7) * ((i - bar) % 4 === 0 ? 1 : 0.5);
-  pulse.color.lerpColors(DIM, BRIGHT, light);
-}
-
 // ---------------------------------------------------------------- laptop: the mouse holds both sabers
 // The saber on the mouse's side follows it, and the other one does the same in a mirror, for doubles.
 
@@ -636,11 +864,33 @@ canvas.addEventListener('pointermove', (event) => {
 });
 $('play').addEventListener('click', () => { $('play').blur(); startRound(); });
 $('resume').addEventListener('click', resume);
+$('restart').addEventListener('click', () => { $('restart').blur(); restart(); });
 $('quit').addEventListener('click', () => { if (state === 'paused') leaveRound(); });
 document.addEventListener('keydown', (event) => {
   if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.code === 'KeyP' || event.code === 'Escape') { if (state === 'playing') pause(); else if (state === 'paused') resume(); }
 });
+
+// Leaning and ducking, away from walls: as long as a key is held down.
+const keys = new Set();
+document.addEventListener('keydown', (event) => { if (state === 'playing') keys.add(event.code); });
+document.addEventListener('keyup', (event) => keys.delete(event.code));
+window.addEventListener('blur', () => keys.clear());
+function leanLaptop(dt) {
+  const down = (...codes) => (codes.some((code) => keys.has(code)) ? 1 : 0);
+  let side = down('KeyD', 'ArrowRight') - down('KeyA', 'ArrowLeft');
+  let duck = down('KeyS', 'ArrowDown');
+  if (autoplay) {
+    const time = songTime();
+    const wall = round.walls.find(({ from, to }) => time > from - 0.35 && time < to + 0.25);
+    side = !wall || wall.kind === 'high' ? 0 : wall.kind === 'left' ? 1 : -1;
+    duck = wall && wall.kind === 'high' ? 1 : 0;
+  }
+  const share = 1 - Math.exp(-LEAN.speed * dt);
+  camera.position.x += (side * LEAN.side - camera.position.x) * share;
+  camera.position.y += (EYE_HEIGHT - duck * LEAN.down - camera.position.y) * share;
+  camera.updateMatrixWorld(true);
+}
 
 const target = new THREE.Vector3();
 const shoulder = new THREE.Vector3();
@@ -654,7 +904,8 @@ function pointSaber(saber, x, y, now) {
   shoulder.sub(target).normalize().multiplyScalar(0.75).add(target);
   moveSaber(saber, shoulder, tmpQ, now);
 }
-function updateLaptop(now) {
+function updateLaptop(now, dt) {
+  leanLaptop(dt);
   if (autoplay) { playByItself(now); return; }
   target.set(mouse.x, mouse.y, 0.5).unproject(camera).sub(camera.position);
   const reach = (HIT_Z - camera.position.z) / target.z;
@@ -686,22 +937,22 @@ function playByItself(now) {
 }
 
 // ---------------------------------------------------------------- headset
-// buttons: 3 stick pushed in, 4 A or X, 5 B or Y
+// button 3 is the stick, pushed in
 
 const hands = [0, 1].map((index) => {
   const space = renderer.xr.getController(index);
   rig.add(space);
-  const hand = { space, source: null, stick: false, heldFor: 0 };
+  const hand = { space, source: null, stick: false };
   space.addEventListener('connected', (event) => { hand.source = event.data; });
   space.addEventListener('disconnected', () => { hand.source = null; hand.stick = false; });
   return hand;
 });
 const handOf = (saber) => hands.find(({ source }) => source && source.handedness === (saber.hand ? 'right' : 'left'));
-function vibrate(side, strength = 0.5) {
+function vibrate(side, strength = 0.5, length = 45) {
   const hand = handOf(sabers[side]);
   const pad = hand && hand.source.gamepad;
   const motor = pad && pad.hapticActuators && pad.hapticActuators[0];
-  if (motor && motor.pulse) motor.pulse(strength, 45);
+  if (motor && motor.pulse) motor.pulse(strength, length);
 }
 
 const headPosition = (place = new THREE.Vector3()) => place.copy(camera.position).applyQuaternion(rig.quaternion).add(rig.position);
@@ -722,7 +973,7 @@ function faceTrack() {
 const saberTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), (Number(options.get('tilt')) || 0) * Math.PI / 180);
 const handPlace = new THREE.Vector3();
 const handTurn = new THREE.Quaternion();
-function updateHeadset(now, dt) {
+function updateHeadset(now) {
   if (!seenHead && camera.position.lengthSq() > 0) { seenHead = true; faceTrack(); }
   for (const saber of sabers) {
     saber.active = true;
@@ -730,7 +981,7 @@ function updateHeadset(now, dt) {
     if (!hand || !hand.space.visible) { hideSaber(saber); continue; }
     hand.space.updateWorldMatrix(true, false);
     hand.space.matrixWorld.decompose(handPlace, handTurn, tmpV);
-    if (state !== 'paused') moveSaber(saber, handPlace, handTurn.multiply(saberTilt), now);
+    moveSaber(saber, handPlace, handTurn.multiply(saberTilt), now);
   }
   for (const hand of hands) {
     const pad = hand.source && hand.source.gamepad;
@@ -739,8 +990,6 @@ function updateHeadset(now, dt) {
     const stick = pressed(3);
     if (stick && !hand.stick) { if (state === 'playing') pause(); else if (state === 'paused') resume(); }
     hand.stick = stick;
-    hand.heldFor = state === 'paused' && pressed(5) ? hand.heldFor + dt : 0;
-    if (hand.heldFor >= HOLD_TO_QUIT) { hand.heldFor = 0; faceTrack(); leaveRound(); }
   }
 }
 
@@ -827,11 +1076,15 @@ function drawMenu() {
     button.setAttribute('aria-pressed', button.dataset.level === difficulty);
     button.disabled = Boolean(busy);
   }
+  $('can-fail').checked = canFail;
+  $('can-fail').disabled = Boolean(busy);
   $('play').disabled = $('files').disabled = Boolean(busy);
   $('result').hidden = !lastResult;
   if (lastResult) {
-    const { score, blocks, record } = lastResult;
-    $('result').textContent = `${'★'.repeat(score.stars())}${'☆'.repeat(3 - score.stars())}  ${score.points} points${record ? ', your best' : ''}. ${score.cut} of ${blocks} cut, longest streak ${score.longest}.`;
+    const { score, blocks, record, failed } = lastResult;
+    const stars = failed ? 'Level failed.' : '★'.repeat(score.stars()) + '☆'.repeat(3 - score.stars());
+    const hits = describeHits(score);
+    $('result').textContent = `${stars}  ${score.points} points${record ? ', your best' : ''}. ${score.cut} of ${blocks} cut, longest streak ${score.longest}.${hits && ` ${hits}.`}`;
   }
 }
 function chooseSong(song) {
@@ -850,6 +1103,12 @@ function chooseLevel(level) {
   drawMenu();
   paintMenuPanel();
 }
+function allowFailing(yes) {
+  canFail = yes;
+  memory.set('canFail', yes);
+  drawMenu();
+}
+$('can-fail').addEventListener('change', () => allowFailing($('can-fail').checked));
 for (const button of $('levels').children) button.addEventListener('click', () => chooseLevel(button.dataset.level));
 
 async function addFiles(files) {
@@ -909,11 +1168,11 @@ function frame(milliseconds) {
   const now = performance.now() / 1000;
   if (inVr()) {
     renderer.xr.updateCamera(camera); // this frame's head position, not the last one's
-    updateHeadset(now, dt);
-  } else if (state === 'playing') updateLaptop(now);
-  if (state === 'playing') updateRound();
-  else if (state === 'menu' && inVr()) updateMenuCubes(now);
-  if (state !== 'paused') updateHalves(dt);
+    updateHeadset(now);
+  } else if (state === 'playing') updateLaptop(now, dt);
+  if (state === 'playing') updateRound(dt);
+  else if (inVr()) updateCubes(state === 'menu' ? menuCubes : pauseCubes, now);
+  updateHalves(dt);
   renderer.render(scene, camera);
 }
 
