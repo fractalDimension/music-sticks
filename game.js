@@ -2,7 +2,7 @@
 /* global THREE, LEVELS, makeLevel, createScore, multiplierFor */
 /* global songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const EYE_HEIGHT = 1.6;              // metres, laptop only; the headset knows the real height
 const VR_LIFT = 0.15;                // metres added to the real height in a headset
 const HIT_Z = -0.95;                 // where a block is on its beat: in the middle of a held-out saber
@@ -16,7 +16,6 @@ const SLOWEST_CUT = 1.2;             // metres per second at the tip; slower tou
 const LEAD_IN = 2.5;                 // seconds before the song starts
 const REWIND = 2;                    // seconds that a song goes back after a pause
 const HAND_COLORS = [0xff6a22, 0x1fa8ff];
-const HOLD_TO_QUIT = 1;              // seconds
 
 const $ = (id) => document.getElementById(id);
 const options = new URLSearchParams(location.search);
@@ -338,7 +337,7 @@ function crosses(saber, x, y, z, zBefore, reach) {
 
 const font = (size, weight = 700) => `${weight} ${size}px system-ui, sans-serif`;
 const PLAY = 'M28 14L86 50L28 86Z';
-const STOP = 'M20 20H80V80H20Z';
+const HOUSE = 'M50 12L92 50H80V86H59V62H41V86H20V50H8Z';
 const PAUSE = 'M18 8H42V92H18ZM58 8H82V92H58Z';
 function drawPath(ctx, path, x, y, size, color) {
   ctx.save();
@@ -357,8 +356,8 @@ function drawStar(ctx, x, y, radius, color) {
   ctx.fillStyle = color;
   ctx.fill();
 }
-// A right controller, seen from above, with the pushed-in stick or the upper button (B, and Y on the left) lit.
-function drawController(ctx, part, x, y, size) {
+// A right controller, seen from above, with the stick lit and an arrow for pushing it in.
+function drawController(ctx, x, y, size) {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(size / 100, size / 100);
@@ -367,13 +366,12 @@ function drawController(ctx, part, x, y, size) {
   ctx.fill(new Path2D('M25 20Q25 2 40 2H60Q75 2 75 20Q50 13 25 20Z'));
   ctx.fillStyle = '#2b3145';
   ctx.fill(new Path2D('M17 57A33 33 0 1 1 74 80L76 99H50L49 90A33 33 0 0 1 17 57Z'));
-  for (const [name, cx, cy] of [['stick', 70, 42], ['upper', 39, 42], ['lower', 55, 66]]) dot(cx, cy, name === part ? 17 : 8, name === part ? '#ffffff' : '#77809a');
+  dot(39, 42, 8, '#77809a');
+  dot(55, 66, 8, '#77809a');
+  dot(70, 42, 17, '#ffffff');
+  ctx.translate(70, 42);
   ctx.fillStyle = '#0d1222';
-  if (part === 'stick') { ctx.translate(70, 42); ctx.fill(new Path2D('M-4 -11H4V0H11L0 12L-11 0H-4Z')); } else {
-    ctx.font = font(24, 800);
-    ctx.textAlign = 'center';
-    ctx.fillText('B', 39, 51);
-  }
+  ctx.fill(new Path2D('M-4 -11H4V0H11L0 12L-11 0H-4Z'));
   ctx.restore();
 }
 
@@ -412,19 +410,12 @@ function updateCounters() {
   showCounter(counters[1], score.points, `${Math.round(100 * score.cut / Math.max(1, score.cut + score.bad + score.missed))}%`);
 }
 
-const pauseSign = createPanel(0.5, 0.5, 512);
-pauseSign.mesh.material.depthTest = false;
-pauseSign.mesh.renderOrder = 10;
+const pauseSign = createPanel(0.7, 0.35, 512);
 pauseSign.texture.repaint((ctx) => {
   ctx.fillStyle = '#4d5a80';
-  ctx.beginPath();
-  ctx.roundRect ? ctx.roundRect(0, 0, 512, 512, 60) : ctx.rect(0, 0, 512, 512);
-  ctx.fill();
-  drawPath(ctx, PAUSE, 186, 30, 140, '#ffd35c');
-  drawController(ctx, 'stick', 50, 200, 190);
-  drawPath(ctx, PLAY, 90, 405, 90, '#7dffa8');
-  drawController(ctx, 'upper', 272, 200, 190);
-  drawPath(ctx, STOP, 322, 410, 80, '#ff9a9a');
+  ctx.fillRect(0, 0, 512, 256);
+  drawPath(ctx, PAUSE, 30, 53, 150, '#ffd35c');
+  drawController(ctx, 270, 38, 180);  // pushing a stick in goes on, too
 });
 
 // ---------------------------------------------------------------- choosing in the headset
@@ -441,12 +432,27 @@ const menuCubes = [
   { x: -0.6, paint: drawNext, run: () => stepSong(1), when: () => songs.length > 1 },
   { x: 0.65, paint: (ctx) => drawPath(ctx, PLAY, 5, 5, 90, '#0a8f45'), run: () => startRound() },
 ];
+// While paused: go on, start the level again, or go back to the main menu.
+const pauseCubes = [
+  { x: -0.4, paint: drawRestart, run: () => restart() },
+  { x: 0, paint: (ctx) => drawPath(ctx, PLAY, 5, 5, 90, '#0a8f45'), run: () => resume() },
+  { x: 0.4, paint: (ctx) => drawPath(ctx, HOUSE, 8, 8, 84, '#0d1222'), run: () => leaveRound() },
+];
+const allCubes = [...menuCubes, ...pauseCubes];
+function drawRestart(ctx) {          // an arrow that goes around
+  ctx.strokeStyle = '#0d1222';
+  ctx.lineWidth = 12;
+  ctx.beginPath();
+  ctx.arc(50, 52, 28, -0.6, Math.PI * 1.5);
+  ctx.stroke();
+  drawPath(ctx, 'M50 4L76 24L50 44Z', 0, 0, 100, '#0d1222');
+}
 function drawDots(ctx, count) {
   ctx.fillStyle = '#0d1222';
   for (let i = 0; i < count; i++) { ctx.beginPath(); ctx.arc(50 + (i - (count - 1) / 2) * 27, 50, 11, 0, 7); ctx.fill(); }
 }
 function drawNext(ctx) { drawPath(ctx, 'M34 18L70 50L34 82V62L46 50L34 38Z', 0, 0, 100, '#0d1222'); }
-for (const cube of menuCubes) {
+for (const cube of allCubes) {
   const texture = createTexture(128, 128, (ctx) => {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, 128, 128);
@@ -457,7 +463,7 @@ for (const cube of menuCubes) {
   cube.mesh.visible = false;
   scene.add(cube.mesh);
 }
-let menuReadyAt = 0;                 // a while after a song, so that the last swing chooses nothing
+let menuReadyAt = 0;                 // a while after a song or a pause, so that the last swing chooses nothing
 
 function paintMenuPanel() {
   menuPanel.texture.repaint((ctx) => {
@@ -496,10 +502,11 @@ function shorten(ctx, text, width) {
   return `${text.slice(0, end)}…`;
 }
 
-function updateMenuCubes(now) {
+function updateCubes(cubes, now) {
   const eyes = eyeHeight();
   menuPanel.mesh.position.set(0, eyes - 0.05, -2.4);
-  for (const cube of menuCubes) {
+  pauseSign.mesh.position.set(0, eyes - 0.05, -1.5);
+  for (const cube of cubes) {
     const { mesh } = cube;
     mesh.visible = !busy && now > menuReadyAt && (!cube.when || cube.when());
     if (!mesh.visible) continue;
@@ -508,12 +515,14 @@ function updateMenuCubes(now) {
     mesh.position.set(cube.x, eyes - 0.45, -0.85);
     for (const saber of sabers) {
       if (saber.velocity.length() < SLOWEST_CUT) continue;
+      // Only up or down: on the way to a cube at the side, a saber sweeps through its neighbours.
+      if (Math.abs(saber.velocity.y) < Math.abs(saber.velocity.x)) continue;
       if (!crosses(saber, mesh.position.x, mesh.position.y, mesh.position.z, mesh.position.z, CUBE / 2 + 0.03)) continue;
       const direction = saber.velocity.clone().setZ(0).normalize();
       throwHalves(mesh.position, new THREE.Color(0xffffff), direction, saber.velocity.length());
       playEffect('cut');
       vibrate(saber.hand);
-      for (const other of menuCubes) other.mesh.visible = false;
+      for (const other of cubes) other.mesh.visible = false;
       menuReadyAt = now + 0.5;       // one swing chooses one thing
       cube.run();
       return;
@@ -546,7 +555,7 @@ function setState(next) {
   $('paused').hidden = vr || state !== 'paused';
   pauseSign.mesh.visible = vr && state === 'paused';
   menuPanel.mesh.visible = vr && state === 'menu';
-  for (const cube of menuCubes) cube.mesh.visible = false;
+  for (const cube of allCubes) cube.mesh.visible = false;
   for (const { mesh } of counters) mesh.visible = state !== 'menu';
   if (state === 'menu') { drawMenu(); paintMenuPanel(); }
 }
@@ -617,13 +626,9 @@ function pause() {
   if (state !== 'playing') return;
   round.pausedAt = songTime();
   player.stop();
+  menuReadyAt = performance.now() / 1000 + 0.7;
+  if (inVr()) blockMesh.count = arrowMesh.count = 0; // they would stand between you and the cubes
   setState('paused');
-  if (inVr()) {
-    const ahead = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
-    pauseSign.mesh.position.copy(headPosition()).addScaledVector(ahead, 1.2);
-    pauseSign.mesh.position.y -= 0.15;
-    pauseSign.mesh.lookAt(headPosition());
-  }
 }
 // Goes back a little. Blocks that were cut or missed stay so, and the others come again.
 function resume() {
@@ -632,6 +637,19 @@ function resume() {
   for (const saber of sabers) saber.past.length = 0;
   round.lastTime = null;
   player.play(round.buffer, Math.max(-LEAD_IN, round.pausedAt + offset / 1000 - REWIND));
+  setState('playing');
+}
+// The same level from its start, with a new score.
+function restart() {
+  if (state !== 'paused') return;
+  startAudio();
+  for (const block of round.blocks) block.done = false;
+  for (const saber of sabers) saber.past.length = 0;
+  Object.assign(round, { score: createScore(round.blocks.length), first: 0, lastTime: null, beat: 0 });
+  if (inVr()) faceTrack();
+  round.eyes = eyeHeight();
+  updateCounters();
+  player.play(round.buffer, -LEAD_IN);
   setState('playing');
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden && !inVr()) pause(); });
@@ -708,6 +726,7 @@ canvas.addEventListener('pointermove', (event) => {
 });
 $('play').addEventListener('click', () => { $('play').blur(); startRound(); });
 $('resume').addEventListener('click', resume);
+$('restart').addEventListener('click', () => { $('restart').blur(); restart(); });
 $('quit').addEventListener('click', () => { if (state === 'paused') leaveRound(); });
 document.addEventListener('keydown', (event) => {
   if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -758,12 +777,12 @@ function playByItself(now) {
 }
 
 // ---------------------------------------------------------------- headset
-// buttons: 3 stick pushed in, 4 A or X, 5 B or Y
+// button 3 is the stick, pushed in
 
 const hands = [0, 1].map((index) => {
   const space = renderer.xr.getController(index);
   rig.add(space);
-  const hand = { space, source: null, stick: false, heldFor: 0 };
+  const hand = { space, source: null, stick: false };
   space.addEventListener('connected', (event) => { hand.source = event.data; });
   space.addEventListener('disconnected', () => { hand.source = null; hand.stick = false; });
   return hand;
@@ -794,7 +813,7 @@ function faceTrack() {
 const saberTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), (Number(options.get('tilt')) || 0) * Math.PI / 180);
 const handPlace = new THREE.Vector3();
 const handTurn = new THREE.Quaternion();
-function updateHeadset(now, dt) {
+function updateHeadset(now) {
   if (!seenHead && camera.position.lengthSq() > 0) { seenHead = true; faceTrack(); }
   for (const saber of sabers) {
     saber.active = true;
@@ -802,7 +821,7 @@ function updateHeadset(now, dt) {
     if (!hand || !hand.space.visible) { hideSaber(saber); continue; }
     hand.space.updateWorldMatrix(true, false);
     hand.space.matrixWorld.decompose(handPlace, handTurn, tmpV);
-    if (state !== 'paused') moveSaber(saber, handPlace, handTurn.multiply(saberTilt), now);
+    moveSaber(saber, handPlace, handTurn.multiply(saberTilt), now);
   }
   for (const hand of hands) {
     const pad = hand.source && hand.source.gamepad;
@@ -811,8 +830,6 @@ function updateHeadset(now, dt) {
     const stick = pressed(3);
     if (stick && !hand.stick) { if (state === 'playing') pause(); else if (state === 'paused') resume(); }
     hand.stick = stick;
-    hand.heldFor = state === 'paused' && pressed(5) ? hand.heldFor + dt : 0;
-    if (hand.heldFor >= HOLD_TO_QUIT) { hand.heldFor = 0; faceTrack(); leaveRound(); }
   }
 }
 
@@ -981,11 +998,11 @@ function frame(milliseconds) {
   const now = performance.now() / 1000;
   if (inVr()) {
     renderer.xr.updateCamera(camera); // this frame's head position, not the last one's
-    updateHeadset(now, dt);
+    updateHeadset(now);
   } else if (state === 'playing') updateLaptop(now);
   if (state === 'playing') updateRound(dt);
-  else if (state === 'menu' && inVr()) updateMenuCubes(now);
-  if (state !== 'paused') updateHalves(dt);
+  else if (inVr()) updateCubes(state === 'menu' ? menuCubes : pauseCubes, now);
+  updateHalves(dt);
   renderer.render(scene, camera);
 }
 

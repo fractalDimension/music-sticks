@@ -18,9 +18,9 @@ bar downloading videos, separating their sound and playing them hidden, and its 
 | | Quest 2 | Laptop |
 |---|---|---|
 | Cut | Swing the saber of the block's colour the way the triangle points | Swipe the mouse through the block |
-| Choose | Cut the white cubes | Click |
+| Choose | Cut the white cubes, up or down | Click |
 | Pause, go on | Push a stick in | P or Esc |
-| Back to the songs | Pause, then hold B or Y for a second | Pause, then the button |
+| Restart, main menu | Pause, then cut the cube with the round arrow or the house | Pause, then the button |
 
 Levels are best for songs with a clear, steady beat. Songs that speed up and slow down work, less exactly.
 

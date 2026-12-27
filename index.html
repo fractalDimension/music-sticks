@@ -14,7 +14,8 @@
   [hidden] { display: none !important; }
   #menu, #paused { position: fixed; z-index: 1; top: 50%; left: 50%; transform: translate(-50%, -50%); background: #11172aee; border-radius: 14px; }
   #menu { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; padding: 24px 28px; }
-  #paused { padding: 28px; text-align: center; }
+  #paused { width: max-content; max-width: calc(100vw - 24px); padding: 28px; text-align: center; }
+  #paused button { white-space: nowrap; }
   header { display: flex; align-items: baseline; justify-content: space-between; }
   h1 { margin: 0; font-size: 30px; line-height: 1.15; }
   h1 span:first-child { color: var(--left); } h1 span:last-child { color: var(--right); }
@@ -71,7 +72,7 @@
 </main>
 <div id="paused" hidden>
   <p><strong>Paused</strong></p>
-  <div class="row"><button id="resume" class="main">Go on (P)</button><button id="quit">Back to the songs</button></div>
+  <div class="row"><button id="resume" class="main">Go on (P)</button><button id="restart">Restart level</button><button id="quit">Main menu</button></div>
 </div>
 <script src="vendor/three.min.js"></script>
 <script src="beats.js"></script>
