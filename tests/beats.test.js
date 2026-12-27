@@ -104,14 +104,17 @@ for (const [name, level] of Object.entries(LEVELS)) {
       for (const block of blocks) {
         assert.ok(block.hand === 0 ? block.column < 2 : block.column > 1, 'a hand stays on its side');
         assert.ok(block.row !== 1 || block.column === 0 || block.column === 3, 'nothing blocks the view');
+        if (block.angle % 180 === 90) assert.ok(block.column === 0 || block.column === 3, 'level swings stay outside');
         assert.ok(block.time >= 1.5 && block.time < song.duration);
         const last = hands[block.hand];
-        if (last) {
+        if (last && block.stack && last.stack && last.time === block.time) {
+          assert.ok(block.column === last.column && block.angle === last.angle && Math.abs(block.row - last.row) === 1, 'one swing cuts both');
+          assert.equal(block.down, block.row < last.row, 'the first one comes first in the swing');
+        } else if (last) {
           assert.ok(block.time - last.time >= level.handGap - 1e-9, `one hand has only ${block.time - last.time} s`);
-          const up = (b) => Math.abs(b.angle - 180) < 90;
-          if (block.time - last.time < (block.double ? 0.8 : 1.6)) assert.notEqual(up(block), up(last), 'swings go down and up in turn');
+          if (block.time - last.time < (block.double ? 0.8 : 1.6)) assert.notEqual(block.down, last.down, 'swings go out and back in turn');
         }
-        if (before && !(block.double && before.double && block.time === before.time)) assert.ok(block.time - before.time >= level.gap - 1e-9);
+        if (before && block.time !== before.time) assert.ok(block.time - before.time >= level.quick - 1e-9, 'time between two blocks');
         hands[block.hand] = before = block;
         const wall = walls.find(({ from, to }) => block.time > from - 0.3 && block.time < to + 0.3);
         if (wall && wall.kind === 'high') assert.ok(block.row < 2, 'no block inside a high wall');
@@ -169,4 +172,32 @@ test('the included song has walls and bombs', () => {
     const { bombs, walls } = makeLevel(demo, name);
     assert.ok(bombs.length > 1 && walls.length > 1, `${bombs.length} bombs, ${walls.length} walls`);
   }
+});
+
+test('levels are more than the main beat', () => {
+  for (const name of ['easy', 'medium', 'hard']) {
+    const { blocks } = makeLevel(demo, name);
+    const between = blocks.filter(({ time }) => Math.min(...demo.beats.map((beat) => Math.abs(beat - time))) > 0.05);
+    assert.ok(between.length > blocks.length * 0.2, `${between.length} of ${blocks.length} between the beats`);
+    const times = [...new Set(blocks.map(({ time }) => time))];
+    const quick = times.filter((time, i) => i > 1 && time - times[i - 2] < 0.55);
+    assert.ok(quick.length > 3, `${quick.length} times three in quick succession`);
+  }
+});
+
+test('triplets are heard as thirds of a beat', () => {
+  const truth = Array.from({ length: 200 }, (_, i) => 0.5 + i * 0.2);
+  const samples = drums(truth, 41);
+  // Every third one is much stronger, so that the beat is 0.6 s.
+  truth.forEach((time, i) => { if (i % 3) return; for (let k = 0; k < 4000; k++) { const at = Math.round(time * ANALYSIS_RATE) + k; if (at < samples.length) samples[at] += 1.2 * Math.exp(-k / 1500) * Math.sin(k * 0.02); } });
+  const song = finish(analyseSong(samples));
+  const { blocks } = makeLevel(song, 'medium');
+  const off = blocks.map((block) => Math.min(...truth.map((time) => Math.abs(time - block.time))));
+  assert.ok(off.filter((x) => x < 0.03).length > off.length * 0.95, `${off.filter((x) => x < 0.03).length} of ${off.length} on a sound`);
+});
+
+test('the page asks for the files of this version', () => {
+  const read = (name) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', name), 'utf8');
+  const [, version] = read('game.js').match(/const VERSION = '([\d.]+)'/);
+  for (const name of ['beats', 'demo', 'songs', 'game']) assert.ok(read('index.html').includes(`src="${name}.js?v=${version}"`), name);
 });

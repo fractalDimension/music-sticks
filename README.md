@@ -27,6 +27,9 @@ bar downloading videos, separating their sound and playing them hidden, and its 
 "You can fail a level" in the main menu (the heart in the headset) is off at first. When it is on, misses, bombs
 and walls use up energy, clean cuts bring it back, and the song stops when it is empty.
 
+The level is made again at the start of each round from what the game heard in the song, so a new version changes
+the levels of songs you already have, too. Saved are only the song, what was heard, and your best scores.
+
 Levels are best for songs with a clear, steady beat. Songs that speed up and slow down work, less exactly.
 
 ## Files
@@ -36,6 +39,8 @@ Levels are best for songs with a clear, steady beat. Songs that speed up and slo
 - `songs.js`: reading, remembering and playing songs. `player.time()` is the clock for everything.
 - `game.js`: the stage, blocks, sabers, menus and headset.
 - `vendor/three.min.js`: three.js 0.188.0, bundled as a plain script. There is no build step.
+
+When you change the version, change it in `game.js` and in `index.html`, so that browsers fetch the new files.
 
 Run the tests with `npm test`. For trying things out, add `?auto=1` (laptop: plays by itself),
 `?tilt=-20` (headset: tilts the blades, in degrees) or `?scale=1` (headset: smaller picture, if it stutters).
