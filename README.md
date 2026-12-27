@@ -20,11 +20,11 @@ bar downloading videos, separating their sound and playing them hidden, and its 
 | Cut | Swing the saber of the block's colour the way the triangle points | Swipe the mouse through the block |
 | Avoid pink bombs | Keep the sabers away | Keep the mouse away |
 | Avoid pink walls | Lean or duck | Hold A or D to lean, S to duck |
-| Choose | Cut the white cubes, up or down | Click |
-| Pause, go on | Push a stick in | P or Esc |
-| Restart, main menu | Pause, then cut the cube with the round arrow or the house | Pause, then the button |
+| Choose | Point with a controller and pull its trigger; scroll the songs with a stick, or hold the trigger and drag | Click |
+| Pause, continue | Push a stick in | P or Esc |
+| Restart, main menu | Pause, then the button | Pause, then the button |
 
-"You can fail a level" in the main menu (the heart in the headset) is off at first. When it is on, misses, bombs
+"You can fail a level" in the main menu is off at first. When it is on, misses, bombs
 and walls use up energy, clean cuts bring it back, and the song stops when it is empty.
 
 The level is made again at the start of each round from what the game heard in the song, so a new version changes
