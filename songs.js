@@ -164,13 +164,18 @@ const player = {
     this.late = audio.outputLatency || audio.baseLatency || 0;
   },
 
-  stop(fade = 0) {
+  // slowTo below 1 lets the song run down like a tape, while it fades.
+  stop(fade = 0, slowTo = 1) {
     if (!this.source) return;
     this.stoppedAt = this.time();
     if (fade) {
       this.gain.gain.cancelScheduledValues(audio.currentTime);
       this.gain.gain.setValueAtTime(1, audio.currentTime);
       this.gain.gain.linearRampToValueAtTime(0, audio.currentTime + fade);
+    }
+    if (slowTo < 1) {
+      this.source.playbackRate.setValueAtTime(1, audio.currentTime);
+      this.source.playbackRate.linearRampToValueAtTime(slowTo, audio.currentTime + fade);
     }
     this.source.stop(audio.currentTime + fade);
     this.source = null;
@@ -190,7 +195,7 @@ const player = {
   },
 };
 
-// A short sound for a cut, a wrong cut or a miss.
+// A short sound for a 'cut', a 'bad' cut, a 'missed' block, a 'bomb' or a 'wall'.
 function playEffect(kind, pan = 0) {
   if (!audio || audio.state !== 'running') return;
   const now = audio.currentTime;
@@ -198,8 +203,8 @@ function playEffect(kind, pan = 0) {
   const side = audio.createStereoPanner();
   side.pan.value = pan;
   gain.connect(side).connect(audio.destination);
-  const length = kind === 'cut' ? 0.09 : 0.16;
-  gain.gain.setValueAtTime(kind === 'cut' ? 0.22 : 0.16, now);
+  const length = { cut: 0.09, bomb: 0.4, wall: 0.3 }[kind] || 0.16;
+  gain.gain.setValueAtTime({ cut: 0.22, bomb: 0.35, wall: 0.12 }[kind] || 0.16, now);
   gain.gain.exponentialRampToValueAtTime(0.001, now + length);
   let source;
   if (kind === 'cut') {
@@ -217,8 +222,8 @@ function playEffect(kind, pan = 0) {
     source.connect(filter).connect(gain);
   } else {
     source = audio.createOscillator();
-    source.type = 'triangle';
-    source.frequency.setValueAtTime(kind === 'bad' ? 150 : 95, now);
+    source.type = kind === 'wall' ? 'sawtooth' : 'triangle';
+    source.frequency.setValueAtTime({ bad: 150, bomb: 220 }[kind] || 95, now);
     source.frequency.exponentialRampToValueAtTime(55, now + length);
     source.connect(gain);
   }

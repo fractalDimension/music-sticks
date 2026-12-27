@@ -18,9 +18,14 @@ bar downloading videos, separating their sound and playing them hidden, and its 
 | | Quest 2 | Laptop |
 |---|---|---|
 | Cut | Swing the saber of the block's colour the way the triangle points | Swipe the mouse through the block |
+| Avoid pink bombs | Keep the sabers away | Keep the mouse away |
+| Avoid pink walls | Lean or duck | Hold A or D to lean, S to duck |
 | Choose | Cut the white cubes, up or down | Click |
 | Pause, go on | Push a stick in | P or Esc |
 | Restart, main menu | Pause, then cut the cube with the round arrow or the house | Pause, then the button |
+
+"You can fail a level" in the main menu (the heart in the headset) is off at first. When it is on, misses, bombs
+and walls use up energy, clean cuts bring it back, and the song stops when it is empty.
 
 Levels are best for songs with a clear, steady beat. Songs that speed up and slow down work, less exactly.
 

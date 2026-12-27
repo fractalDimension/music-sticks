@@ -2,7 +2,7 @@
 /* global THREE, LEVELS, makeLevel, createScore, multiplierFor */
 /* global songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const EYE_HEIGHT = 1.6;              // metres, laptop only; the headset knows the real height
 const VR_LIFT = 0.15;                // metres added to the real height in a headset
 const HIT_Z = -0.95;                 // where a block is on its beat: in the middle of a held-out saber
@@ -14,6 +14,12 @@ const REACH = 0.25;                  // half the size that can be hit, a little 
 const SABER = { from: 0.08, to: 1.05 }; // metres from the hand
 const SLOWEST_CUT = 1.2;             // metres per second at the tip; slower touches do nothing
 const LEAD_IN = 2.5;                 // seconds before the song starts
+const BOMB = 0.13;                   // the radius of a bomb
+const WALL = { half: 1.3, middle: 0.1, above: 0.4, high: 0.28 }; // metres: from the middle to the outer edge,
+                                     // how far over the middle, how far over the eyes, and how low to duck
+const HEAD = 0.06;                   // how near the eyes may come to a wall
+const WALL_DRAIN = 2.5;              // how many misses a second in a wall costs
+const LEAN = { side: 0.45, down: 0.5, speed: 9 }; // laptop only
 const REWIND = 2;                    // seconds that a song goes back after a pause
 const HAND_COLORS = [0xff6a22, 0x1fa8ff];
 
@@ -187,6 +193,39 @@ const colors = HAND_COLORS.map((hex) => new THREE.Color(hex));
 for (const mesh of [blockMesh, arrowMesh]) { mesh.frustumCulled = false; mesh.count = 0; scene.add(mesh); }
 for (let i = 0; i < MAX_BLOCKS; i++) blockMesh.setColorAt(i, colors[0]);
 
+// Bombs and walls are both pink, a colour that nothing else has: keep away.
+const DANGER = 0xff3d9a;
+const bombMesh = (() => {
+  // A dark ball with spikes, in one shape, so that all bombs take one draw call.
+  const places = [];
+  const shades = [];
+  const add = (geometry, hex) => {
+    const plain = geometry.index ? geometry.toNonIndexed() : geometry;
+    const color = new THREE.Color(hex);
+    places.push(...plain.attributes.position.array);
+    for (let i = 0; i < plain.attributes.position.count; i++) shades.push(color.r, color.g, color.b);
+  };
+  add(new THREE.IcosahedronGeometry(BOMB * 0.72, 1), 0x39415c);
+  const corners = new THREE.IcosahedronGeometry(1, 0).attributes.position;
+  const seen = new Set();
+  for (let i = 0; i < corners.count; i++) {
+    const way = new THREE.Vector3().fromBufferAttribute(corners, i);
+    const key = way.toArray().map((v) => v.toFixed(2)).join();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    add(new THREE.ConeGeometry(0.03, 0.1, 5).translate(0, BOMB * 0.72 + 0.035, 0).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), way)), DANGER);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(places, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(shades, 3));
+  geometry.computeVertexNormals();
+  return addStage(geometry, new THREE.MeshLambertMaterial({ vertexColors: true }), 16);
+})();
+// Walls are only lines, so the gaps cost nothing to draw and you can see what comes behind.
+const wallMesh = addStage(box, new THREE.MeshBasicMaterial({ color: DANGER }), 96);
+function hideDangers() { bombMesh.count = wallMesh.count = 0; }
+hideDangers();
+
 // Cut blocks fall apart in two halves.
 const MAX_HALVES = 24;
 const halves = Array.from({ length: MAX_HALVES }, () => ({ life: 0, position: new THREE.Vector3(), speed: new THREE.Vector3(), turn: new THREE.Quaternion(), spin: new THREE.Vector3() }));
@@ -338,6 +377,7 @@ function crosses(saber, x, y, z, zBefore, reach) {
 const font = (size, weight = 700) => `${weight} ${size}px system-ui, sans-serif`;
 const PLAY = 'M28 14L86 50L28 86Z';
 const HOUSE = 'M50 12L92 50H80V86H59V62H41V86H20V50H8Z';
+const HEART = 'M50 88L14 50C-2 30 14 10 32 12C41 13 47 19 50 26C53 19 59 13 68 12C86 10 102 30 86 50Z';
 const PAUSE = 'M18 8H42V92H18ZM58 8H82V92H58Z';
 function drawPath(ctx, path, x, y, size, color) {
   ctx.save();
@@ -404,8 +444,19 @@ function showCounter(counter, big, small) {
     ctx.fillText(small, 128, 110);
   });
 }
+const energyBar = new THREE.Mesh(new THREE.PlaneGeometry(2, 0.09), new THREE.MeshBasicMaterial({ color: 0x2a3453, fog: false }));
+const energyFill = new THREE.Mesh(new THREE.PlaneGeometry(1.96, 0.055), new THREE.MeshBasicMaterial({ fog: false }));
+energyFill.position.z = 0.01;
+energyBar.add(energyFill);
+energyBar.visible = false;
+scene.add(energyBar);
 function updateCounters() {
   const { score } = round;
+  const share = Math.max(0.001, score.energy);
+  energyBar.position.set(0, round.eyes + 0.55, -6);
+  energyFill.scale.x = share;
+  energyFill.position.x = -0.98 * (1 - share);
+  energyFill.material.color.setHex(share < 0.25 ? DANGER : 0x59e08a);
   showCounter(counters[0], score.combo, `×${multiplierFor(score.combo)}`);
   showCounter(counters[1], score.points, `${Math.round(100 * score.cut / Math.max(1, score.cut + score.bad + score.missed))}%`);
 }
@@ -425,12 +476,13 @@ const menuPanel = createPanel(1.7, 0.85, 1024);
 const CUBE = 0.2;
 // All in one row: a swing usually comes from above, and must not go through another cube first.
 const menuCubes = [
-  { x: -0.25, paint: (ctx) => drawDots(ctx, 1), run: () => chooseLevel('easy'), lit: () => difficulty === 'easy' },
-  { x: 0, paint: (ctx) => drawDots(ctx, 2), run: () => chooseLevel('medium'), lit: () => difficulty === 'medium' },
-  { x: 0.25, paint: (ctx) => drawDots(ctx, 3), run: () => chooseLevel('hard'), lit: () => difficulty === 'hard' },
-  { x: -0.85, paint: (ctx) => { ctx.translate(100, 0); ctx.scale(-1, 1); drawNext(ctx); }, run: () => stepSong(-1), when: () => songs.length > 1 },
-  { x: -0.6, paint: drawNext, run: () => stepSong(1), when: () => songs.length > 1 },
-  { x: 0.65, paint: (ctx) => drawPath(ctx, PLAY, 5, 5, 90, '#0a8f45'), run: () => startRound() },
+  { x: -0.4, paint: (ctx) => drawDots(ctx, 1), run: () => chooseLevel('easy'), lit: () => difficulty === 'easy' },
+  { x: -0.15, paint: (ctx) => drawDots(ctx, 2), run: () => chooseLevel('medium'), lit: () => difficulty === 'medium' },
+  { x: 0.1, paint: (ctx) => drawDots(ctx, 3), run: () => chooseLevel('hard'), lit: () => difficulty === 'hard' },
+  { x: 0.45, paint: (ctx) => drawPath(ctx, HEART, 8, 8, 84, '#d11f6d'), run: () => allowFailing(!canFail), lit: () => canFail },
+  { x: -0.95, paint: (ctx) => { ctx.translate(100, 0); ctx.scale(-1, 1); drawNext(ctx); }, run: () => stepSong(-1), when: () => songs.length > 1 },
+  { x: -0.7, paint: drawNext, run: () => stepSong(1), when: () => songs.length > 1 },
+  { x: 0.8, paint: (ctx) => drawPath(ctx, PLAY, 5, 5, 90, '#0a8f45'), run: () => startRound() },
 ];
 // While paused: go on, start the level again, or go back to the main menu.
 const pauseCubes = [
@@ -480,12 +532,17 @@ function paintMenuPanel() {
       ctx.fillRect(262, 250, 500 * busy.progress, 24);
     } else if (lastResult) {
       const { score } = lastResult;
-      for (let i = 0; i < 3; i++) drawStar(ctx, 392 + i * 120, 205, 50, i < score.stars() ? '#ffd35c' : '#34406a');
+      if (lastResult.failed) {
+        drawPath(ctx, HEART, 457, 150, 110, '#8a93ad');
+        drawPath(ctx, 'M46 8L58 34L42 48L60 66L50 92L36 66L52 50L34 32Z', 457, 150, 110, '#1a2340'); // a crack
+      } else for (let i = 0; i < 3; i++) drawStar(ctx, 392 + i * 120, 205, 50, i < score.stars() ? '#ffd35c' : '#34406a');
+      ctx.fillStyle = '#ffffff';
       ctx.font = font(84);
       ctx.fillText(score.points, 512, 360);
       ctx.fillStyle = '#b9c3dc';
       ctx.font = font(40, 500);
-      ctx.fillText(`${score.cut} of ${lastResult.blocks} cut, longest streak ${score.longest}`, 512, 440);
+      ctx.fillText(`${score.cut} of ${lastResult.blocks} cut, longest streak ${score.longest}`, 512, 420);
+      ctx.fillText(describeHits(score), 512, 475);
     } else {
       const best = bestScore(selected, difficulty);
       ctx.fillStyle = '#b9c3dc';
@@ -494,6 +551,11 @@ function paintMenuPanel() {
       else if (best) ctx.fillText(`Best: ${best}`, 512, 280);
     }
   });
+}
+function describeHits({ bombs, walls }) {
+  const count = (number, what) => number && `${number} ${what}${number > 1 ? 's' : ''}`;
+  const hits = [count(bombs, 'bomb'), count(walls, 'wall')].filter(Boolean);
+  return hits.length ? `Hit ${hits.join(' and ')}` : '';
 }
 function shorten(ctx, text, width) {
   if (ctx.measureText(text).width <= width) return text;
@@ -540,6 +602,7 @@ let lastResult = null;
 let busy = null;                     // { progress } while a song is being read
 let menuNote = '';
 let offset = Number(memory.get('offset', 0)) || 0; // milliseconds that the player hears the song late
+let canFail = memory.get('canFail', false) === true;
 let autoplay = options.has('auto');  // plays by itself, to look at and to test
 
 const bestKey = (song, level) => `best.${song.id}.${level}`;
@@ -557,7 +620,22 @@ function setState(next) {
   menuPanel.mesh.visible = vr && state === 'menu';
   for (const cube of allCubes) cube.mesh.visible = false;
   for (const { mesh } of counters) mesh.visible = state !== 'menu';
+  energyBar.visible = state !== 'menu' && round.canFail;
   if (state === 'menu') { drawMenu(); paintMenuPanel(); }
+}
+
+const columnX = ({ column }) => (column - 1.5) * COLUMN_WIDTH;
+
+// From the start of the song, with a new score.
+function beginRound() {
+  for (const thing of [...round.blocks, ...round.bombs, ...round.walls]) thing.done = false;
+  for (const saber of sabers) saber.past.length = 0;
+  Object.assign(round, { score: createScore(round.blocks.length, round.canFail ? round.level : null), first: 0, lastTime: null, beat: 0 });
+  if (inVr()) faceTrack(); else resetCamera();
+  round.eyes = eyeHeight();
+  updateCounters();
+  player.play(round.buffer, -LEAD_IN);
+  setState('playing');
 }
 
 async function startRound() {
@@ -579,35 +657,30 @@ async function startRound() {
     menuNote = 'This song could not be read.';
   }
   busy = null;
-  const blocks = ready ? makeLevel(song.analysis, difficulty) : [];
+  const { blocks, bombs, walls } = ready ? makeLevel(song.analysis, difficulty) : { blocks: [] };
   if (ready && !blocks.length) menuNote = 'No beat found in this song.';
   if (!blocks.length) { say(menuNote); setState('menu'); return; }
   say('');
-  const level = LEVELS[difficulty];
   round = {
-    song, buffer: ready.buffer, level, difficulty, score: createScore(blocks.length), first: 0, lastTime: null,
+    song, buffer: ready.buffer, level: LEVELS[difficulty], difficulty, canFail,
     end: Math.min(song.analysis.duration + 0.5, blocks[blocks.length - 1].time + 4),
     blocks: blocks.map((block) => ({
-      ...block, done: false,
-      x: (block.column - 1.5) * COLUMN_WIDTH,
+      ...block, x: columnX(block),
       // The way of the swing, across the block: down is 0 degrees.
       way: new THREE.Vector3(Math.sin(block.angle * Math.PI / 180), -Math.cos(block.angle * Math.PI / 180), 0),
       turn: new THREE.Quaternion().setFromAxisAngle(Z_AXIS, block.angle * Math.PI / 180),
     })),
+    bombs: bombs.map((bomb) => ({ ...bomb, x: columnX(bomb) })),
+    walls: walls.map((wall) => ({ ...wall })),
   };
-  if (inVr()) faceTrack();
-  round.eyes = eyeHeight();
-  for (const saber of sabers) saber.past.length = 0;
-  updateCounters();
-  player.play(round.buffer, -LEAD_IN);
-  setState('playing');
+  beginRound();
   if (document.hidden && !inVr()) pause();
 }
 
-function finishRound() {
-  player.stop(0.6);
+function finishRound(failed = false) {
+  if (failed) player.stop(1.2, 0.3); else player.stop(0.6);
   const { score, song } = round;
-  lastResult = { score, blocks: round.blocks.length, record: score.points > bestScore(song, round.difficulty) };
+  lastResult = { score, failed, blocks: round.blocks.length, record: !failed && score.points > bestScore(song, round.difficulty) };
   if (lastResult.record && !autoplay) memory.set(bestKey(song, round.difficulty), score.points);
   leaveRound();
   $('menu').scrollTop = 0;
@@ -616,9 +689,10 @@ function leaveRound() {
   player.stop();
   round = null;
   blockMesh.count = arrowMesh.count = 0;
+  hideDangers();
   calmStage();
   menuReadyAt = performance.now() / 1000 + 1.2;
-  if (!inVr()) sabers.forEach(hideSaber);
+  if (!inVr()) { sabers.forEach(hideSaber); resetCamera(); }
   setState('menu');
 }
 
@@ -627,7 +701,8 @@ function pause() {
   round.pausedAt = songTime();
   player.stop();
   menuReadyAt = performance.now() / 1000 + 0.7;
-  if (inVr()) blockMesh.count = arrowMesh.count = 0; // they would stand between you and the cubes
+  keys.clear();
+  if (inVr()) { blockMesh.count = arrowMesh.count = 0; hideDangers(); } // they would stand between you and the cubes
   setState('paused');
 }
 // Goes back a little. Blocks that were cut or missed stay so, and the others come again.
@@ -643,14 +718,7 @@ function resume() {
 function restart() {
   if (state !== 'paused') return;
   startAudio();
-  for (const block of round.blocks) block.done = false;
-  for (const saber of sabers) saber.past.length = 0;
-  Object.assign(round, { score: createScore(round.blocks.length), first: 0, lastTime: null, beat: 0 });
-  if (inVr()) faceTrack();
-  round.eyes = eyeHeight();
-  updateCounters();
-  player.play(round.buffer, -LEAD_IN);
-  setState('playing');
+  beginRound();
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden && !inVr()) pause(); });
 
@@ -689,9 +757,79 @@ function updateRound(dt) {
   }
   blockMesh.count = arrowMesh.count = shown;
   blockMesh.instanceMatrix.needsUpdate = arrowMesh.instanceMatrix.needsUpdate = blockMesh.instanceColor.needsUpdate = true;
+  updateBombs(time, before);
+  updateWalls(time, dt);
   updateCounters();
   updateStage(time, dt);
-  if (time > round.end) finishRound();
+  if (round.canFail && score.over) finishRound(true);
+  else if (time > round.end) finishRound();
+}
+
+function updateBombs(time, before) {
+  let shown = 0;
+  for (const bomb of round.bombs) {
+    if (bomb.done) continue;
+    const z = blockZ(bomb, time);
+    if (z < -34 || shown >= bombMesh.instanceMatrix.count) break;
+    if (z > GONE_Z) { bomb.done = true; continue; }
+    const y = blockY(bomb);
+    // Any touch counts, however slow.
+    const saber = z > -2.6 && sabers.find((other) => other.active && crosses(other, bomb.x, y, z, blockZ(bomb, before), BOMB * 0.75));
+    if (saber) {
+      bomb.done = true;
+      round.score.fail('bombs');
+      throwHalves(tmpV.set(bomb.x, y, z).clone(), new THREE.Color(DANGER), new THREE.Vector3(0, 1, 0), 6);
+      playEffect('bomb', bomb.x * 0.6);
+      vibrate(saber.hand, 1, 200);
+      continue;
+    }
+    bombMesh.setMatrixAt(shown++, tmpM.makeRotationY(time * 1.5).setPosition(bomb.x, y, z));
+  }
+  bombMesh.count = shown;
+  bombMesh.instanceMatrix.needsUpdate = true;
+}
+
+function wallShape({ kind }) {
+  const { eyes } = round;
+  return {
+    left: kind === 'right' ? -WALL.middle : -WALL.half, right: kind === 'left' ? WALL.middle : WALL.half,
+    bottom: kind === 'high' ? eyes - WALL.high : 0.03, top: eyes + WALL.above,
+  };
+}
+function updateWalls(time, dt) {
+  const head = inVr() ? headPosition() : camera.position;
+  let shown = 0;
+  let inside = false;
+  const bar = (x, y, z, sx, sy, sz) => {
+    if (shown < wallMesh.instanceMatrix.count) wallMesh.setMatrixAt(shown++, tmpM.makeScale(sx, sy, sz).setPosition(x, y, z));
+  };
+  for (const wall of round.walls) {
+    if (wall.done && time > wall.to + 1) continue;
+    const near = blockZ({ time: wall.from }, time);
+    const far = Math.max(-36, blockZ({ time: wall.to }, time));
+    if (near < -34) break;
+    if (far > 0.8) continue;
+    const { left, right, bottom, top } = wallShape(wall);
+    const thick = 0.03;
+    for (const z of [near, far]) {
+      for (const y of [bottom, top]) bar((left + right) / 2, y, z, right - left, thick, thick);
+      for (const x of [left, right]) bar(x, (bottom + top) / 2, z, thick, top - bottom, thick);
+    }
+    for (const x of [left, right]) for (const y of [bottom, top]) bar(x, y, (near + far) / 2, thick, thick, near - far);
+    for (let k = 1; k < 5; k++) bar(left + (right - left) * k / 5, (bottom + top) / 2, near, 0.015, top - bottom, 0.015);
+    if (head.z < near && head.z > far && head.x > left - HEAD && head.x < right + HEAD && head.y > bottom - HEAD) {
+      inside = true;
+      if (!wall.done) {
+        wall.done = true;            // it breaks the streak only once
+        round.score.fail('walls');
+        playEffect('wall');
+        for (const { hand } of sabers) vibrate(hand, 0.8, 150);
+      } else round.score.drain(WALL_DRAIN * dt);
+    }
+  }
+  wallMesh.count = shown;
+  wallMesh.instanceMatrix.needsUpdate = true;
+  wallMesh.material.color.setHex(inside ? 0xffffff : DANGER);
 }
 
 function tryToCut(block, position, zBefore) {
@@ -733,6 +871,27 @@ document.addEventListener('keydown', (event) => {
   if (event.code === 'KeyP' || event.code === 'Escape') { if (state === 'playing') pause(); else if (state === 'paused') resume(); }
 });
 
+// Leaning and ducking, away from walls: as long as a key is held down.
+const keys = new Set();
+document.addEventListener('keydown', (event) => { if (state === 'playing') keys.add(event.code); });
+document.addEventListener('keyup', (event) => keys.delete(event.code));
+window.addEventListener('blur', () => keys.clear());
+function leanLaptop(dt) {
+  const down = (...codes) => (codes.some((code) => keys.has(code)) ? 1 : 0);
+  let side = down('KeyD', 'ArrowRight') - down('KeyA', 'ArrowLeft');
+  let duck = down('KeyS', 'ArrowDown');
+  if (autoplay) {
+    const time = songTime();
+    const wall = round.walls.find(({ from, to }) => time > from - 0.35 && time < to + 0.25);
+    side = !wall || wall.kind === 'high' ? 0 : wall.kind === 'left' ? 1 : -1;
+    duck = wall && wall.kind === 'high' ? 1 : 0;
+  }
+  const share = 1 - Math.exp(-LEAN.speed * dt);
+  camera.position.x += (side * LEAN.side - camera.position.x) * share;
+  camera.position.y += (EYE_HEIGHT - duck * LEAN.down - camera.position.y) * share;
+  camera.updateMatrixWorld(true);
+}
+
 const target = new THREE.Vector3();
 const shoulder = new THREE.Vector3();
 const lookAt = new THREE.Matrix4();
@@ -745,7 +904,8 @@ function pointSaber(saber, x, y, now) {
   shoulder.sub(target).normalize().multiplyScalar(0.75).add(target);
   moveSaber(saber, shoulder, tmpQ, now);
 }
-function updateLaptop(now) {
+function updateLaptop(now, dt) {
+  leanLaptop(dt);
   if (autoplay) { playByItself(now); return; }
   target.set(mouse.x, mouse.y, 0.5).unproject(camera).sub(camera.position);
   const reach = (HIT_Z - camera.position.z) / target.z;
@@ -788,11 +948,11 @@ const hands = [0, 1].map((index) => {
   return hand;
 });
 const handOf = (saber) => hands.find(({ source }) => source && source.handedness === (saber.hand ? 'right' : 'left'));
-function vibrate(side, strength = 0.5) {
+function vibrate(side, strength = 0.5, length = 45) {
   const hand = handOf(sabers[side]);
   const pad = hand && hand.source.gamepad;
   const motor = pad && pad.hapticActuators && pad.hapticActuators[0];
-  if (motor && motor.pulse) motor.pulse(strength, 45);
+  if (motor && motor.pulse) motor.pulse(strength, length);
 }
 
 const headPosition = (place = new THREE.Vector3()) => place.copy(camera.position).applyQuaternion(rig.quaternion).add(rig.position);
@@ -916,11 +1076,15 @@ function drawMenu() {
     button.setAttribute('aria-pressed', button.dataset.level === difficulty);
     button.disabled = Boolean(busy);
   }
+  $('can-fail').checked = canFail;
+  $('can-fail').disabled = Boolean(busy);
   $('play').disabled = $('files').disabled = Boolean(busy);
   $('result').hidden = !lastResult;
   if (lastResult) {
-    const { score, blocks, record } = lastResult;
-    $('result').textContent = `${'★'.repeat(score.stars())}${'☆'.repeat(3 - score.stars())}  ${score.points} points${record ? ', your best' : ''}. ${score.cut} of ${blocks} cut, longest streak ${score.longest}.`;
+    const { score, blocks, record, failed } = lastResult;
+    const stars = failed ? 'Level failed.' : '★'.repeat(score.stars()) + '☆'.repeat(3 - score.stars());
+    const hits = describeHits(score);
+    $('result').textContent = `${stars}  ${score.points} points${record ? ', your best' : ''}. ${score.cut} of ${blocks} cut, longest streak ${score.longest}.${hits && ` ${hits}.`}`;
   }
 }
 function chooseSong(song) {
@@ -939,6 +1103,12 @@ function chooseLevel(level) {
   drawMenu();
   paintMenuPanel();
 }
+function allowFailing(yes) {
+  canFail = yes;
+  memory.set('canFail', yes);
+  drawMenu();
+}
+$('can-fail').addEventListener('change', () => allowFailing($('can-fail').checked));
 for (const button of $('levels').children) button.addEventListener('click', () => chooseLevel(button.dataset.level));
 
 async function addFiles(files) {
@@ -999,7 +1169,7 @@ function frame(milliseconds) {
   if (inVr()) {
     renderer.xr.updateCamera(camera); // this frame's head position, not the last one's
     updateHeadset(now);
-  } else if (state === 'playing') updateLaptop(now);
+  } else if (state === 'playing') updateLaptop(now, dt);
   if (state === 'playing') updateRound(dt);
   else if (inVr()) updateCubes(state === 'menu' ? menuCubes : pauseCubes, now);
   updateHalves(dt);

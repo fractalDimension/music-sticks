@@ -23,14 +23,16 @@ const LEVELS = {
     doubles: 0, diagonals: 0,
     speed: 8,                        // metres per second
     angle: 80,                       // how far off the arrow a swing may be, in degrees
+    walls: 0.12, bombs: 0.12,        // how likely a wall is in a bar, and a bomb on a beat that has room
+    lose: 0.06, gain: 0.05,          // energy, of 1, when failing is allowed
   },
   medium: {
     parts: 2, perBeat: 1.2, gap: 0.26, handGap: 0.42, doubles: 0.35, diagonals: 0.25,
-    speed: 10.5, angle: 65,
+    speed: 10.5, angle: 65, walls: 0.25, bombs: 0.35, lose: 0.08, gain: 0.035,
   },
   hard: {
     parts: 4, perBeat: 2.2, gap: 0.13, handGap: 0.25, doubles: 0.5, diagonals: 0.45,
-    speed: 13, angle: 55,
+    speed: 13, angle: 55, walls: 0.35, bombs: 0.6, lose: 0.09, gain: 0.025,
   },
 };
 
@@ -333,14 +335,65 @@ function* analyseSong(samples) {
 
 const LEFT = 0;
 const RIGHT = 1;
+const BOMB_ROOM = 0.3;               // seconds between a bomb and the blocks on its side
 const DOUBLE_ROOM = 0.32;            // seconds without other blocks around one for both hands
 const REST = 0.8;                    // seconds in which a hand can get ready for the same swing again
 
-// Blocks as { time, hand, column, row, angle, double }. The angle is that of the swing: 0 is
-// down, 180 is up, and 45 is down and to the right.
+// Returns what comes at the player, each list in order of time:
+// blocks: { time, hand, column, row, angle, double }. The angle is that of the swing: 0 is down,
+//   180 is up, and 45 is down and to the right.
+// bombs: { time, column, row }, which no saber should touch.
+// walls: { from, to, kind }, to keep the head out of. 'left' and 'right' fill that half of the
+//   track, and 'high' leaves room only below.
 function makeLevel(song, difficulty, { from = 1.5 } = {}) {
   const level = LEVELS[difficulty];
-  return placeBlocks(pickTimes(song, level, from), level);
+  const times = pickTimes(song, level, from);
+  const walls = placeWalls(song, level, times);
+  const blocks = placeBlocks(times, level, walls);
+  return { blocks, walls, bombs: placeBombs(song, level, blocks, walls) };
+}
+
+const WALL_ROOM = 0.35;              // seconds before and after a wall that belong to it, too
+const isIn = (wall, time) => time > wall.from - WALL_ROOM && time < wall.to + WALL_ROOM;
+
+// Walls start with a bar and last two beats, never in two bars in a row, so there is time to move back.
+function placeWalls({ beats, meter, bar }, level, times) {
+  const walls = [];
+  if (times.length < 2) return walls;
+  const random = createRandom(beats.length * 7 + times.length);
+  const end = times[times.length - 1].time - 2;
+  let free = times[0].time + 4;      // first some blocks to get going
+  for (let beat = bar; beat + 2 < beats.length; beat += meter) {
+    const from = beats[beat];
+    const to = beats[beat + 2];
+    if (from < free || to > end || random() >= level.walls) continue;
+    const kinds = ['left', 'right', 'high'].filter((kind) => !walls.length || kind !== walls[walls.length - 1].kind);
+    walls.push({ from, to, kind: kinds[Math.floor(random() * kinds.length)] });
+    free = to + Math.max(2, 1.5 * (beats[beat + 1] - from) * meter);
+  }
+  return walls;
+}
+
+// Bombs hang where a hand has just left: high after a swing down, low after a swing up. So they
+// are only in the way of a saber that does something else than wait for its next block.
+function placeBombs({ beats, duration }, level, blocks, walls) {
+  const random = createRandom(beats.length * 13 + blocks.length);
+  const room = Math.max(BOMB_ROOM, level.handGap * 0.45);
+  const bombs = [];
+  for (const time of beats) {
+    for (const hand of [LEFT, RIGHT]) {
+      const chance = random();
+      const mine = blocks.filter((block) => block.hand === hand);
+      const next = mine.findIndex((block) => block.time > time);
+      if (next < 1 || time > duration - 1 || chance >= level.bombs) continue;
+      const [before, after] = [mine[next - 1], mine[next]];
+      const isDown = (block) => Math.cos(block.angle * Math.PI / 180) > 0;
+      if (time - before.time < room || after.time - time < room || isDown(before) === isDown(after)) continue;
+      if (walls.some((wall) => isIn(wall, time)) || bombs.some((bomb) => time - bomb.time < 0.9)) continue;
+      bombs.push({ time, column: hand === LEFT ? 0 : COLUMNS - 1, row: isDown(before) ? 2 : 0 });
+    }
+  }
+  return bombs;
 }
 
 // Players who don't follow a click are never quite on an even beat, so there a block goes to the sound itself.
@@ -402,7 +455,7 @@ function pickTimes({ beats, meter, bar, steady, onsets, loudness, duration }, le
   return chosen;
 }
 
-function placeBlocks(times, level) {
+function placeBlocks(times, level, walls) {
   const blocks = [];
   const hands = [LEFT, RIGHT].map(() => ({ time: -10, up: true, column: 0 })); // up: the saber is up
   let last = LEFT;
@@ -438,6 +491,18 @@ function placeBlocks(times, level) {
     for (const state of hands) if (slot.time - state.time > 1.6) state.up = true; // time to raise it again
     const tilt = random() < level.diagonals ? 45 : 0;
     const column = random() < 0.5 ? 0 : 1;
+    const wall = walls.find((other) => isIn(other, slot.time));
+    if (wall) {
+      // Beside a wall only the free half is used. Under one there are no high blocks.
+      const free = wall.kind === 'left' ? [RIGHT] : wall.kind === 'right' ? [LEFT] : [1 - last, last];
+      const hand = free.find((side) => slot.time - hands[side].time >= level.handGap);
+      if (hand === undefined) return;
+      const down = hands[hand].up;
+      if (wall.kind === 'high') add(hand, slot.time, 0, down ? 0 : 1, 0, false);
+      else add(hand, slot.time, column, pickRow(down, column), tilt, false);
+      last = hand;
+      return;
+    }
     const isLevel = () => hands[LEFT].up === hands[RIGHT].up;
     if (slot.double) {
       // Both hands must be on the same side. After a short rest there is time to raise one.
@@ -470,21 +535,28 @@ function placeBlocks(times, level) {
 
 const multiplierFor = (combo) => (combo >= 30 ? 8 : combo >= 14 ? 4 : combo >= 5 ? 2 : 1);
 
-function createScore(blocks) {
+// Without a level nobody can fail. With one, energy runs out and comes back as that level says.
+function createScore(blocks, level = null) {
   let best = 0;                      // what a perfect round would have earned
   for (let i = 1; i <= blocks; i++) best += 100 * multiplierFor(i);
   return {
-    points: 0, combo: 0, longest: 0, cut: 0, bad: 0, missed: 0,
+    points: 0, combo: 0, longest: 0, cut: 0, bad: 0, missed: 0, bombs: 0, walls: 0, energy: 0.6, over: false,
     // quality from 0 to 1: how well the swing follows the arrow through the middle.
     hit(quality) {
       this.combo += 1;
       this.cut += 1;
       this.longest = Math.max(this.longest, this.combo);
       this.points += Math.round((60 + 40 * quality) * multiplierFor(this.combo));
+      if (level) this.energy = Math.min(1, this.energy + level.gain);
     },
-    fail(kind) {                     // 'bad' or 'missed'
+    fail(kind) {                     // 'bad', 'missed', 'bombs' or 'walls'
       this[kind] += 1;
       this.combo = 0;
+      this.drain(1);
+    },
+    drain(times) {
+      if (level) this.energy = Math.max(0, this.energy - level.lose * times);
+      if (this.energy < 1e-9) this.over = true; // a cut in the same moment doesn't undo it
     },
     share() { return best ? this.points / best : 0; },
     stars() { const s = this.share(); return s > 0.8 ? 3 : s > 0.5 ? 2 : 1; },
