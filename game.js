@@ -2,7 +2,7 @@
 /* global THREE, LEVELS, makeLevel, createScore, multiplierFor */
 /* global DEMO, createSky, songIntensity, songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
 
-const VERSION = '0.6.0';              // the same as in index.html
+const VERSION = '0.7.0';              // the same as in index.html
 const EYE_HEIGHT = 1.6;              // metres, laptop only; the headset knows the real height
 const VR_LIFT = 0.15;                // metres added to the real height in a headset
 const HIT_Z = -1.25;                 // where a block is on its beat: at the outer part of a held-out saber
@@ -383,18 +383,6 @@ function crosses(saber, x, y, z, zBefore, reach) {
 // ---------------------------------------------------------------- pictures
 
 const font = (size, weight = 700) => `${weight} ${size}px system-ui, sans-serif`;
-const PLAY = 'M28 14L86 50L28 86Z';
-const HOUSE = 'M50 12L92 50H80V86H59V62H41V86H20V50H8Z';
-const HEART = 'M50 88L14 50C-2 30 14 10 32 12C41 13 47 19 50 26C53 19 59 13 68 12C86 10 102 30 86 50Z';
-const PAUSE = 'M18 8H42V92H18ZM58 8H82V92H58Z';
-function drawPath(ctx, path, x, y, size, color) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(size / 100, size / 100);
-  ctx.fillStyle = color;
-  ctx.fill(new Path2D(path));
-  ctx.restore();
-}
 function drawStar(ctx, x, y, radius, color) {
   ctx.beginPath();
   for (let i = 0; i < 10; i++) {
@@ -404,25 +392,6 @@ function drawStar(ctx, x, y, radius, color) {
   ctx.fillStyle = color;
   ctx.fill();
 }
-// A right controller, seen from above, with the stick lit and an arrow for pushing it in.
-function drawController(ctx, x, y, size) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(size / 100, size / 100);
-  const dot = (cx, cy, radius, color) => { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, 7); ctx.fill(); };
-  ctx.fillStyle = '#77809a';
-  ctx.fill(new Path2D('M25 20Q25 2 40 2H60Q75 2 75 20Q50 13 25 20Z'));
-  ctx.fillStyle = '#2b3145';
-  ctx.fill(new Path2D('M17 57A33 33 0 1 1 74 80L76 99H50L49 90A33 33 0 0 1 17 57Z'));
-  dot(39, 42, 8, '#77809a');
-  dot(55, 66, 8, '#77809a');
-  dot(70, 42, 17, '#ffffff');
-  ctx.translate(70, 42);
-  ctx.fillStyle = '#0d1222';
-  ctx.fill(new Path2D('M-4 -11H4V0H11L0 12L-11 0H-4Z'));
-  ctx.restore();
-}
-
 function createPanel(width, height, pixels) {
   const texture = createTexture(pixels, Math.round(pixels * height / width), () => {});
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshBasicMaterial({ map: texture, transparent: true, fog: false }));
@@ -469,97 +438,159 @@ function updateCounters() {
   showCounter(counters[1], score.points, `${Math.round(100 * score.cut / Math.max(1, score.cut + score.bad + score.missed))}%`);
 }
 
-const pauseSign = createPanel(0.7, 0.35, 512);
-pauseSign.texture.repaint((ctx) => {
-  ctx.fillStyle = '#4d5a80';
-  ctx.fillRect(0, 0, 512, 256);
-  drawPath(ctx, PAUSE, 30, 53, 150, '#ffd35c');
-  drawController(ctx, 270, 38, 180);  // pushing a stick in goes on, too
-});
-
 // ---------------------------------------------------------------- choosing in the headset
-// White cubes that you cut, so nobody has to take the headset off between two songs.
+// Panels with words. You point at them with a controller and choose with its trigger. Everything
+// here is in the panel's own pixels, from its top left corner.
 
-const menuPanel = createPanel(1.7, 0.85, 1024);
-const CUBE = 0.2;
-// All in one row: a swing usually comes from above, and must not go through another cube first.
-const menuCubes = [
-  { x: -0.4, paint: (ctx) => drawDots(ctx, 1), run: () => chooseLevel('easy'), lit: () => difficulty === 'easy' },
-  { x: -0.15, paint: (ctx) => drawDots(ctx, 2), run: () => chooseLevel('medium'), lit: () => difficulty === 'medium' },
-  { x: 0.1, paint: (ctx) => drawDots(ctx, 3), run: () => chooseLevel('hard'), lit: () => difficulty === 'hard' },
-  { x: 0.45, paint: (ctx) => drawPath(ctx, HEART, 8, 8, 84, '#d11f6d'), run: () => allowFailing(!canFail), lit: () => canFail },
-  { x: -0.95, paint: (ctx) => { ctx.translate(100, 0); ctx.scale(-1, 1); drawNext(ctx); }, run: () => stepSong(-1), when: () => songs.length > 1 },
-  { x: -0.7, paint: drawNext, run: () => stepSong(1), when: () => songs.length > 1 },
-  { x: 0.8, paint: (ctx) => drawPath(ctx, PLAY, 5, 5, 90, '#0a8f45'), run: () => startRound() },
-];
-// While paused: go on, start the level again, or go back to the main menu.
-const pauseCubes = [
-  { x: -0.4, paint: drawRestart, run: () => restart() },
-  { x: 0, paint: (ctx) => drawPath(ctx, PLAY, 5, 5, 90, '#0a8f45'), run: () => resume() },
-  { x: 0.4, paint: (ctx) => drawPath(ctx, HOUSE, 8, 8, 84, '#0d1222'), run: () => leaveRound() },
-];
-const allCubes = [...menuCubes, ...pauseCubes];
-function drawRestart(ctx) {          // an arrow that goes around
-  ctx.strokeStyle = '#0d1222';
-  ctx.lineWidth = 12;
+const FRONT = 10;                    // drawn after the stage, so that nothing of it covers a menu
+const ROW = 100;                     // height of a song in the list
+const LIST = { x: 40, y: 150, w: 640, h: 560 };
+const START = { x: 730, y: 650, w: 510, h: 110 };
+const LEVEL_NAMES = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
+
+function createMenu(width, height, metres, choices) {
+  const { mesh, texture } = createPanel(metres, metres * height / width, width);
+  Object.assign(mesh.material, { depthTest: false, depthWrite: false });
+  mesh.renderOrder = FRONT;
+  return { mesh, texture, width, height, metres, choices };
+}
+// The choices that can be made now: { x, y, w, h, text, run, chosen, main }.
+const mainMenu = createMenu(1280, 800, 2, () => [
+  ...Object.keys(LEVEL_NAMES).map((level, i) => ({
+    x: 730 + i * 175, y: 385, w: 160, h: 90, text: LEVEL_NAMES[level], chosen: difficulty === level, run: () => chooseLevel(level),
+  })),
+  { x: 730, y: 515, w: 510, h: 90, text: `You can fail a level: ${canFail ? 'Yes' : 'No'}`, chosen: canFail, run: () => allowFailing(!canFail) },
+  { ...START, text: 'Start round', main: true, run: () => startRound() },
+]);
+const pauseMenu = createMenu(640, 620, 0.9, () => [
+  { x: 60, y: 140, w: 520, h: 110, text: 'Continue', main: true, run: () => resume() },
+  { x: 60, y: 275, w: 520, h: 110, text: 'Restart level', run: () => restart() },
+  { x: 60, y: 410, w: 520, h: 110, text: 'Main menu', run: () => leaveRound() },
+]);
+// The songs have a picture of their own, so that scrolling draws only them again.
+const songList = createPanel(LIST.w / mainMenu.width * mainMenu.metres, LIST.h / mainMenu.width * mainMenu.metres, LIST.w);
+Object.assign(songList.mesh.material, { depthTest: false, depthWrite: false });
+Object.assign(songList.texture, { generateMipmaps: false, minFilter: THREE.LinearFilter });
+songList.mesh.renderOrder = FRONT + 1;
+songList.mesh.visible = true;        // together with the menu
+songList.mesh.position.set(((LIST.x + LIST.w / 2) / mainMenu.width - 0.5) * mainMenu.metres,
+  (mainMenu.height / 2 - LIST.y - LIST.h / 2) / mainMenu.width * mainMenu.metres, 0);
+mainMenu.mesh.add(songList.mesh);
+
+let scroll = 0;                      // how far down the list is, in pixels
+const furthest = () => Math.max(0, songs.length * ROW - LIST.h);
+function scrollTo(place) {
+  const next = Math.round(THREE.MathUtils.clamp(place, 0, furthest()));
+  if (next === scroll) return;
+  scroll = next;
+  paintSongs();
+}
+let shownSong = null;
+function showSelected() {
+  if (shownSong === selected) { scroll = Math.min(scroll, furthest()); return; } // don't undo the player's scrolling
+  shownSong = selected;
+  const top = songs.indexOf(selected) * ROW;
+  scroll = THREE.MathUtils.clamp(scroll, Math.max(0, top + ROW - LIST.h), top);
+  scroll = Math.min(scroll, furthest());
+}
+
+function paintChoice(ctx, { x, y, w, h, text, chosen, main }) {
+  ctx.globalAlpha = busy ? 0.45 : 1;
+  ctx.fillStyle = main ? '#1f8a57' : chosen ? '#3d4b7d' : '#2a3453';
   ctx.beginPath();
-  ctx.arc(50, 52, 28, -0.6, Math.PI * 1.5);
-  ctx.stroke();
-  drawPath(ctx, 'M50 4L76 24L50 44Z', 0, 0, 100, '#0d1222');
+  ctx.roundRect(x, y, w, h, 14);
+  ctx.fill();
+  if (chosen) {
+    ctx.strokeStyle = '#eef2fb';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.roundRect(x + 2.5, y + 2.5, w - 5, h - 5, 12);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.font = font(main ? 46 : 38, 600);
+  ctx.textAlign = 'center';
+  ctx.fillText(text, x + w / 2, y + h / 2 + 14);
+  ctx.globalAlpha = 1;
 }
-function drawDots(ctx, count) {
-  ctx.fillStyle = '#0d1222';
-  for (let i = 0; i < count; i++) { ctx.beginPath(); ctx.arc(50 + (i - (count - 1) / 2) * 27, 50, 11, 0, 7); ctx.fill(); }
+function write(ctx, text, x, y, size, color = '#ffffff', weight = 500, width = 0) {
+  ctx.textAlign = 'left';
+  ctx.fillStyle = color;
+  ctx.font = font(size, weight);
+  ctx.fillText(width ? shorten(ctx, text, width) : text, x, y);
 }
-function drawNext(ctx) { drawPath(ctx, 'M34 18L70 50L34 82V62L46 50L34 38Z', 0, 0, 100, '#0d1222'); }
-for (const cube of allCubes) {
-  const texture = createTexture(128, 128, (ctx) => {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, 128, 128);
-    ctx.scale(1.28, 1.28);
-    cube.paint(ctx);
-  });
-  cube.mesh = new THREE.Mesh(new THREE.BoxGeometry(CUBE, CUBE, CUBE), new THREE.MeshLambertMaterial({ map: texture }));
-  cube.mesh.visible = false;
-  scene.add(cube.mesh);
-}
-let menuReadyAt = 0;                 // a while after a song or a pause, so that the last swing chooses nothing
+const QUIET = '#b9c3dc';
 
-function paintMenuPanel() {
-  menuPanel.texture.repaint((ctx) => {
-    ctx.fillStyle = '#1a2340';
-    ctx.fillRect(0, 0, 1024, 512);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffffff';
-    ctx.font = font(64);
-    ctx.fillText(shorten(ctx, selected.name, 940), 512, 100);
-    if (busy) {
-      ctx.fillStyle = '#34406a';
-      ctx.fillRect(262, 250, 500, 24);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(262, 250, 500 * busy.progress, 24);
-    } else if (lastResult) {
-      const { score } = lastResult;
-      if (lastResult.failed) {
-        drawPath(ctx, HEART, 457, 150, 110, '#8a93ad');
-        drawPath(ctx, 'M46 8L58 34L42 48L60 66L50 92L36 66L52 50L34 32Z', 457, 150, 110, '#1a2340'); // a crack
-      } else for (let i = 0; i < 3; i++) drawStar(ctx, 392 + i * 120, 205, 50, i < score.stars() ? '#ffd35c' : '#34406a');
-      ctx.fillStyle = '#ffffff';
-      ctx.font = font(84);
-      ctx.fillText(score.points, 512, 360);
-      ctx.fillStyle = '#b9c3dc';
-      ctx.font = font(40, 500);
-      ctx.fillText(`${score.cut} of ${lastResult.blocks} cut, longest streak ${score.longest}`, 512, 420);
-      ctx.fillText(describeHits(score), 512, 475);
-    } else {
-      const best = bestScore(selected, difficulty);
-      ctx.fillStyle = '#b9c3dc';
-      ctx.font = font(46, 500);
-      if (menuNote) ctx.fillText(menuNote, 512, 280);
-      else if (best) ctx.fillText(`Best: ${best}`, 512, 280);
+function paintSongs() {
+  songList.texture.repaint((ctx) => {
+    ctx.fillStyle = '#0d1222';
+    ctx.fillRect(0, 0, LIST.w, LIST.h);
+    const wide = LIST.w - (furthest() ? 30 : 0);
+    for (let i = Math.floor(scroll / ROW); i < songs.length && i * ROW < scroll + LIST.h; i++) {
+      const song = songs[i];
+      const y = i * ROW - scroll;
+      if (song === selected) {
+        ctx.fillStyle = '#3d4b7d';
+        ctx.fillRect(0, y, wide, ROW);
+        ctx.fillStyle = '#eef2fb';
+        ctx.fillRect(0, y, 8, ROW);
+      }
+      const best = bestScore(song, difficulty);
+      write(ctx, song.name, 26, y + 46, 36, '#ffffff', 600, wide - 50);
+      write(ctx, best ? `Best on ${LEVEL_NAMES[difficulty].toLowerCase()}: ${best}` : `No score on ${LEVEL_NAMES[difficulty].toLowerCase()} yet`, 26, y + 82, 28, QUIET);
     }
+    if (!furthest()) return;
+    const size = Math.max(50, LIST.h * LIST.h / (songs.length * ROW));
+    ctx.fillStyle = '#2a3453';
+    ctx.fillRect(LIST.w - 16, 0, 16, LIST.h);
+    ctx.fillStyle = '#b9c3dc';
+    ctx.fillRect(LIST.w - 16, (LIST.h - size) * scroll / furthest(), 16, size);
   });
 }
+
+function paintMainMenu() {
+  showSelected();
+  paintSongs();
+  mainMenu.texture.repaint((ctx) => {
+    ctx.fillStyle = '#161e38';
+    ctx.fillRect(0, 0, 1280, 800);
+    write(ctx, 'Music Sticks', 40, 74, 50, '#ffffff', 700);
+    write(ctx, `v${VERSION}`, 1130, 70, 30, QUIET);
+    write(ctx, 'Songs', 40, 132, 32, QUIET, 600);
+    write(ctx, furthest() ? 'Scroll with a stick, or hold the trigger and drag' : 'Add more songs on the web page, outside VR', 40, 755, 27, QUIET);
+    write(ctx, selected.name, 730, 170, 42, '#ffffff', 700, 510);
+    if (busy) {
+      write(ctx, 'Getting the song ready…', 730, 230, 32, QUIET);
+      ctx.fillStyle = '#34406a';
+      ctx.fillRect(730, 256, 510, 20);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(730, 256, 510 * busy.progress, 20);
+    } else if (lastResult) {
+      const { score, failed, record, blocks } = lastResult;
+      if (failed) write(ctx, 'Level failed', 730, 228, 40, '#ffffff', 700);
+      else for (let i = 0; i < 3; i++) drawStar(ctx, 752 + i * 52, 212, 24, i < score.stars() ? '#ffd35c' : '#34406a');
+      write(ctx, `${score.points} points`, failed ? 975 : 900, 226, 32, '#ffffff', 600, failed ? 265 : 340);
+      write(ctx, `${score.cut} of ${blocks} cut, longest streak ${score.longest}`, 730, 270, 28, QUIET, 500, 510);
+      write(ctx, [record && 'New best score', describeHits(score)].filter(Boolean).join(', '), 730, 306, 28, QUIET, 500, 510);
+    } else if (menuNote) write(ctx, menuNote, 730, 230, 30, QUIET, 500, 510);
+    else {
+      const best = bestScore(selected, difficulty);
+      write(ctx, best ? `Best score: ${best}` : 'No score yet', 730, 230, 32, QUIET);
+    }
+    write(ctx, 'Difficulty', 730, 364, 32, QUIET, 600);
+    for (const choice of mainMenu.choices()) paintChoice(ctx, choice);
+  });
+}
+function paintPauseMenu() {
+  pauseMenu.texture.repaint((ctx) => {
+    ctx.fillStyle = '#161e38';
+    ctx.fillRect(0, 0, 640, 620);
+    write(ctx, 'Paused', 60, 95, 56, '#ffffff', 700);
+    write(ctx, 'Pushing a stick in also continues', 60, 575, 28, QUIET);
+    for (const choice of pauseMenu.choices()) paintChoice(ctx, choice);
+  });
+}
+
 function describeHits({ bombs, walls }) {
   const count = (number, what) => number && `${number} ${what}${number > 1 ? 's' : ''}`;
   const hits = [count(bombs, 'bomb'), count(walls, 'wall')].filter(Boolean);
@@ -572,8 +603,8 @@ function shorten(ctx, text, width) {
   return `${text.slice(0, end)}…`;
 }
 
-// Where the cubes and the panel stand: in front of the player's eyes, whichever way they look when
-// the menu opens, and only a little below eye level. They stay there, unless the player turns away.
+// Where the menu stands: in front of the player's eyes, whichever way they look when it opens, and
+// only a little below eye level. It stays there, unless the player turns away.
 const spot = { x: 0, z: 0, turn: 0, eyes: EYE_HEIGHT };
 function gazeTurn() {
   const ahead = camera.getWorldDirection(new THREE.Vector3());
@@ -585,42 +616,126 @@ function placeMenu() {
   Object.assign(spot, { x: head.x, z: head.z, eyes: eyeHeight() });
   if (turn !== null) spot.turn = turn;
 }
-function putAtSpot(mesh, x, above, away) {
-  mesh.position.set(x, 0, -away).applyAxisAngle(UP, spot.turn);
+function putAtSpot(mesh, above, away) {
+  mesh.position.set(0, 0, -away).applyAxisAngle(UP, spot.turn);
   mesh.position.x += spot.x;
   mesh.position.y = spot.eyes + above;
   mesh.position.z += spot.z;
   mesh.rotation.y = spot.turn;
+  mesh.updateMatrixWorld(true);
 }
 
-function updateCubes(cubes, now) {
+// A pointer for each controller: a grip, a thin ray, a dot where it meets the menu, and a light
+// patch over what it points at.
+const pointers = [0, 1].map(() => {
+  const add = (geometry, material, order) => {
+    const mesh = new THREE.Mesh(geometry, Object.assign(material, { transparent: true, fog: false }));
+    mesh.renderOrder = FRONT + order;
+    mesh.visible = false;
+    scene.add(mesh);
+    return mesh;
+  };
+  const over = () => new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false });
+  const patch = add(new THREE.PlaneGeometry(1, 1), over(), 2);
+  const ray = add(new THREE.BoxGeometry(0.004, 0.004, 1).translate(0, 0, -0.5), over(), 3);
+  const dot = add(new THREE.CircleGeometry(0.012, 20), over(), 4);
+  const grip = add(new THREE.BoxGeometry(0.035, 0.035, 0.12), new THREE.MeshLambertMaterial({ color: 0x59627a }), 5);
+  ray.material.opacity = 0.55;
+  return { patch, ray, dot, grip, at: null, over: null, held: null };
+});
+function hidePointer(pointer) {
+  for (const part of ['patch', 'ray', 'dot', 'grip']) pointer[part].visible = false;
+  pointer.at = pointer.over = pointer.held = null;
+}
+const openMenu = () => (state === 'menu' ? mainMenu : state === 'paused' ? pauseMenu : null);
+
+// What is at this place on the menu. The key says whether it is still the same thing later.
+function choiceAt(menu, { x, y }) {
+  if (busy) return null;
+  const inside = (box) => x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h;
+  if (menu === mainMenu && inside(LIST)) {
+    const i = Math.floor((y - LIST.y + scroll) / ROW);
+    if (i >= songs.length) return null;
+    const top = Math.max(LIST.y, LIST.y + i * ROW - scroll);
+    const bottom = Math.min(LIST.y + LIST.h, LIST.y + (i + 1) * ROW - scroll);
+    return { x: LIST.x, y: top, w: LIST.w, h: bottom - top, key: songs[i], run: () => chooseSong(songs[i]) };
+  }
+  const i = menu.choices().findIndex(inside);
+  return i < 0 ? null : { ...menu.choices()[i], key: i };
+}
+
+const rayFrom = new THREE.Vector3();
+const rayWay = new THREE.Vector3();
+const intoMenu = new THREE.Matrix4();
+function updateMenu(dt) {
+  const menu = openMenu();
   const turn = gazeTurn();
   const off = turn === null ? 0 : Math.abs(Math.atan2(Math.sin(turn - spot.turn), Math.cos(turn - spot.turn)));
   if (off > 0.9 || Math.hypot(headPosition().x - spot.x, headPosition().z - spot.z) > 0.6) placeMenu();
-  putAtSpot(menuPanel.mesh, 0, 0.22, 2.4);
-  putAtSpot(pauseSign.mesh, 0, 0.12, 1.5);
-  for (const cube of cubes) {
-    const { mesh } = cube;
-    mesh.visible = !busy && now > menuReadyAt && (!cube.when || cube.when());
-    if (!mesh.visible) continue;
-    const bright = !cube.lit || cube.lit() ? 1 : 0.35;
-    mesh.material.color.setScalar(bright);
-    putAtSpot(mesh, cube.x, -0.2, 0.85);
-    for (const saber of sabers) {
-      if (saber.velocity.length() < SLOWEST_CUT) continue;
-      // Only up or down: on the way to a cube at the side, a saber sweeps through its neighbours.
-      if (Math.abs(saber.velocity.y) < Math.hypot(saber.velocity.x, saber.velocity.z)) continue;
-      if (!crosses(saber, mesh.position.x, mesh.position.y, mesh.position.z, mesh.position.z, CUBE / 2 + 0.03)) continue;
-      const direction = saber.velocity.clone().setZ(0).normalize();
-      throwHalves(mesh.position, new THREE.Color(0xffffff), direction, saber.velocity.length());
-      playEffect('cut');
-      vibrate(saber.hand);
-      for (const other of cubes) other.mesh.visible = false;
-      menuReadyAt = now + 0.5;       // one swing chooses one thing
-      cube.run();
-      return;
+  putAtSpot(menu.mesh, -0.08, menu === mainMenu ? 1.9 : 1.6);
+  intoMenu.copy(menu.mesh.matrixWorld).invert();
+  const scale = menu.width / menu.metres;
+
+  hands.forEach((hand, side) => {
+    const pointer = pointers[side];
+    if (!hand.source || !hand.space.visible) { hidePointer(pointer); return; }
+    const { patch, ray, dot, grip } = pointer;
+    hand.space.updateWorldMatrix(true, false);
+    hand.space.matrixWorld.decompose(ray.position, ray.quaternion, tmpV);
+    grip.position.copy(ray.position);
+    grip.quaternion.copy(ray.quaternion);
+    ray.visible = grip.visible = true;
+
+    const pad = hand.source.gamepad;
+    const push = (pad && pad.axes[3]) || 0;
+    if (menu === mainMenu && !busy && Math.abs(push) > 0.2) scrollTo(scroll + push * 1100 * dt);
+
+    // Where the ray goes through the menu, from the front.
+    rayFrom.copy(ray.position).applyMatrix4(intoMenu);
+    rayWay.set(0, 0, -1).applyQuaternion(ray.quaternion).transformDirection(intoMenu);
+    const far = rayWay.z < -1e-3 && rayFrom.z > 0 ? -rayFrom.z / rayWay.z : 0;
+    const at = far ? { x: (rayFrom.x + rayWay.x * far) * scale + menu.width / 2, y: menu.height / 2 - (rayFrom.y + rayWay.y * far) * scale } : null;
+    const hits = at && at.x >= 0 && at.x < menu.width && at.y >= 0 && at.y < menu.height;
+    pointer.at = at;
+
+    // Dragging moves the list along with the pointer, and then chooses nothing.
+    const { held } = pointer;
+    if (held && held.list && at) {
+      if (Math.abs(at.y - held.y) > 25) held.dragged = true;
+      if (held.dragged) scrollTo(held.scroll + held.y - at.y);
     }
-  }
+    const before = pointer.over && pointer.over.key;
+    pointer.over = hits && !(held && held.dragged) ? choiceAt(menu, at) : null;
+    if (pointer.over && pointer.over.key !== before) vibrate(hand, 0.12, 12);
+
+    ray.scale.z = hits ? far : 1.2;
+    dot.visible = Boolean(hits);
+    if (hits) {
+      dot.position.copy(ray.position).addScaledVector(tmpV.set(0, 0, -1).applyQuaternion(ray.quaternion), far);
+      dot.quaternion.copy(menu.mesh.quaternion);
+    }
+    patch.visible = Boolean(pointer.over);
+    if (pointer.over) {
+      const { x, y, w, h } = pointer.over;
+      patch.material.opacity = held ? 0.3 : 0.15;
+      patch.position.set((x + w / 2 - menu.width / 2) / scale, (menu.height / 2 - y - h / 2) / scale, 0).applyMatrix4(menu.mesh.matrixWorld);
+      patch.quaternion.copy(menu.mesh.quaternion);
+      patch.scale.set(w / scale, h / scale, 1);
+    }
+  });
+}
+function pressTrigger(side) {
+  const { at, over } = pointers[side];
+  if (!openMenu() || !over) return;
+  pointers[side].held = { key: over.key, y: at.y, scroll, list: openMenu() === mainMenu && songs.includes(over.key), dragged: false };
+}
+// A choice is made when the trigger is let go, still on the same thing.
+function releaseTrigger(side) {
+  const { held, over } = pointers[side];
+  pointers[side].held = null;
+  if (!held || held.dragged || !over || over.key !== held.key || !openMenu() || busy) return;
+  vibrate(hands[side], 0.5, 30);
+  over.run();
 }
 
 // ---------------------------------------------------------------- what is going on
@@ -647,13 +762,15 @@ function setState(next) {
   document.body.classList.toggle('playing', state === 'playing' && !vr);
   $('menu').hidden = vr || state !== 'menu';
   $('paused').hidden = vr || state !== 'paused';
-  pauseSign.mesh.visible = vr && state === 'paused';
-  menuPanel.mesh.visible = vr && state === 'menu';
-  for (const cube of allCubes) cube.mesh.visible = false;
+  pauseMenu.mesh.visible = vr && state === 'paused';
+  mainMenu.mesh.visible = vr && state === 'menu';
+  pointers.forEach(hidePointer);
+  if (state !== 'playing') sabers.forEach(hideSaber);
   for (const { mesh } of counters) mesh.visible = state !== 'menu';
   energyBar.visible = state !== 'menu' && round.canFail;
   if (vr && state !== 'playing') placeMenu();
-  if (state === 'menu') { drawMenu(); paintMenuPanel(); }
+  if (state === 'menu') { drawMenu(); paintMainMenu(); }
+  if (state === 'paused' && vr) paintPauseMenu();
 }
 
 const columnX = ({ column }) => (column - 1.5) * COLUMN_WIDTH;
@@ -682,7 +799,7 @@ async function startRound() {
   try {
     ready = await loadSong(song, (share) => {
       busy.progress = share;
-      if (performance.now() - (busy.drawn || 0) > 150) { busy.drawn = performance.now(); showProgress(`Listening to “${song.name}”`, share); if (inVr()) paintMenuPanel(); }
+      if (performance.now() - (busy.drawn || 0) > 150) { busy.drawn = performance.now(); showProgress(`Listening to “${song.name}”`, share); if (inVr()) paintMainMenu(); }
     });
   } catch (error) {
     console.warn(error);
@@ -724,8 +841,7 @@ function leaveRound() {
   blockMesh.count = arrowMesh.count = 0;
   hideDangers();
   calmStage();
-  menuReadyAt = performance.now() / 1000 + 1.2;
-  if (!inVr()) { sabers.forEach(hideSaber); resetCamera(); }
+  if (!inVr()) resetCamera();
   setState('menu');
 }
 
@@ -733,9 +849,8 @@ function pause() {
   if (state !== 'playing') return;
   round.pausedAt = songTime();
   player.stop();
-  menuReadyAt = performance.now() / 1000 + 0.7;
   keys.clear();
-  if (inVr()) { blockMesh.count = arrowMesh.count = 0; hideDangers(); } // they would stand between you and the cubes
+  if (inVr()) { blockMesh.count = arrowMesh.count = 0; hideDangers(); } // they would stand between you and the menu
   setState('paused');
 }
 // Goes back a little. Blocks that were cut or missed stay so, and the others come again.
@@ -815,7 +930,7 @@ function updateBombs(time, before) {
       round.score.fail('bombs');
       throwHalves(tmpV.set(bomb.x, y, z).clone(), new THREE.Color(DANGER), new THREE.Vector3(0, 1, 0), 6);
       playEffect('bomb', bomb.x * 0.6);
-      vibrate(saber.hand, 1, 200);
+      vibrate(handOf(saber), 1, 200);
       continue;
     }
     bombMesh.setMatrixAt(shown++, tmpM.makeRotationY(time * 1.5).setPosition(bomb.x, y, z));
@@ -858,7 +973,7 @@ function updateWalls(time, dt) {
         wall.done = true;            // it breaks the streak only once
         round.score.fail('walls');
         playEffect('wall');
-        for (const { hand } of sabers) vibrate(hand, 0.8, 150);
+        for (const hand of hands) vibrate(hand, 0.8, 150);
       } else round.score.drain(WALL_DRAIN * dt);
     }
   }
@@ -885,7 +1000,7 @@ function tryToCut(block, position, zBefore) {
     if (good) round.score.hit(Math.max(0, straight)); else round.score.fail('bad');
     throwHalves(position, good ? colors[block.hand] : new THREE.Color(0x6b7288), across.clone(), speed);
     playEffect(good ? 'cut' : 'bad', position.x * 0.6);
-    vibrate(saber.hand, good ? 0.7 : 0.25);
+    vibrate(handOf(saber), good ? 0.7 : 0.25);
     return true;
   }
   return false;
@@ -981,11 +1096,12 @@ const hands = [0, 1].map((index) => {
   const hand = { space, source: null, stick: false };
   space.addEventListener('connected', (event) => { hand.source = event.data; });
   space.addEventListener('disconnected', () => { hand.source = null; hand.stick = false; });
+  space.addEventListener('selectstart', () => pressTrigger(index));
+  space.addEventListener('selectend', () => releaseTrigger(index));
   return hand;
 });
 const handOf = (saber) => hands.find(({ source }) => source && source.handedness === (saber.hand ? 'right' : 'left'));
-function vibrate(side, strength = 0.5, length = 45) {
-  const hand = handOf(sabers[side]);
+function vibrate(hand, strength = 0.5, length = 45) {
   const pad = hand && hand.source.gamepad;
   const motor = pad && pad.hapticActuators && pad.hapticActuators[0];
   if (motor && motor.pulse) motor.pulse(strength, length);
@@ -1011,7 +1127,7 @@ const handPlace = new THREE.Vector3();
 const handTurn = new THREE.Quaternion();
 function updateHeadset(now) {
   if (!seenHead && camera.position.lengthSq() > 0) { seenHead = true; faceTrack(); placeMenu(); }
-  for (const saber of sabers) {
+  if (state === 'playing') for (const saber of sabers) {
     saber.active = true;
     const hand = handOf(saber);
     if (!hand || !hand.space.visible) { hideSaber(saber); continue; }
@@ -1049,8 +1165,6 @@ $('enter-vr').addEventListener('click', async () => {
 renderer.xr.addEventListener('sessionstart', () => {
   rig.position.set(0, VR_LIFT, 0);
   seenHead = false;
-  menuReadyAt = 0;
-  sabers.forEach(hideSaber);
   setState('menu');
 });
 renderer.xr.addEventListener('sessionend', () => {
@@ -1058,7 +1172,6 @@ renderer.xr.addEventListener('sessionend', () => {
   rig.rotation.set(0, 0, 0);
   resetCamera();                     // the headset leaves its own position, turn and scale behind
   resize();
-  sabers.forEach(hideSaber);
   if (round) leaveRound(); else setState('menu');
 });
 
@@ -1132,20 +1245,20 @@ function chooseSong(song) {
   menuNote = '';
   memory.set('song', song.id);
   drawMenu();
-  paintMenuPanel();
+  paintMainMenu();
 }
-const stepSong = (step) => chooseSong(songs[(songs.indexOf(selected) + step + songs.length) % songs.length]);
 function chooseLevel(level) {
   difficulty = level;
   lastResult = null;
   memory.set('level', level);
   drawMenu();
-  paintMenuPanel();
+  paintMainMenu();
 }
 function allowFailing(yes) {
   canFail = yes;
   memory.set('canFail', yes);
   drawMenu();
+  paintMainMenu();
 }
 $('can-fail').addEventListener('change', () => allowFailing($('can-fail').checked));
 for (const button of $('levels').children) button.addEventListener('click', () => chooseLevel(button.dataset.level));
@@ -1163,7 +1276,7 @@ async function addFiles(files) {
   }
   busy = null;
   if (added) chooseSong(added); else drawMenu();
-  if (inVr()) paintMenuPanel();
+  paintMainMenu();
   say(problems.join(' '));
 }
 $('files').addEventListener('change', () => { addFiles([...$('files').files]).then(() => { $('files').value = ''; }); });
@@ -1210,7 +1323,7 @@ function frame(milliseconds) {
     updateHeadset(now);
   } else if (state === 'playing') updateLaptop(now, dt);
   if (state === 'playing') updateRound(dt);
-  else if (inVr()) updateCubes(state === 'menu' ? menuCubes : pauseCubes, now);
+  else if (inVr()) updateMenu(dt);
   if (state === 'menu') sky.update(dt);
   updateHalves(dt);
   renderer.render(scene, camera);
@@ -1222,5 +1335,5 @@ loadNewVersion();
 loadSongs().then(() => {
   if (state === 'menu' && !busy) selected = songs.find((song) => song.id === memory.get('song')) || selected;
   drawMenu();
-  paintMenuPanel();
+  paintMainMenu();
 });
