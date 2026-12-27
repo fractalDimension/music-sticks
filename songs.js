@@ -3,7 +3,7 @@
 // The songs: reading files, finding their beat once, and remembering both in this browser.
 
 const LONGEST_SONG = 15 * 60;        // seconds; a longer one could use up the headset's memory
-const ANALYSIS_VERSION = 1;          // raise it when beats.js finds beats differently, to listen again
+const ANALYSIS_VERSION = 2;          // raise it when beats.js finds beats differently, to listen again
 
 let audio = null;
 // Browsers let sound start only after a click, so every button that starts something calls this.

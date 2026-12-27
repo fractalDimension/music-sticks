@@ -45,6 +45,36 @@ test('follows a band that speeds up', () => {
   assert.ok(off.filter((x) => x < 0.04).length > off.length * 0.95, `off by ${Math.max(...off)}`);
 });
 
+test('hears a waltz as three beats to the bar', () => {
+  const beat = 60 / 150;
+  const samples = new Float32Array(30 * ANALYSIS_RATE);
+  const tone = (time, length, hz, volume) => {
+    for (let i = 0; i < length * ANALYSIS_RATE; i++) {
+      const at = Math.round(time * ANALYSIS_RATE) + i;
+      if (at < samples.length) samples[at] += volume * Math.exp(-i / ANALYSIS_RATE * 6) * Math.sin(2 * Math.PI * hz * i / ANALYSIS_RATE);
+    }
+  };
+  const chords = [[440, 554, 659], [494, 587, 740], [415, 494, 659], [440, 554, 659]];
+  for (let k = 0; k * beat < 29; k++) {
+    if (k % 3 === 0) tone(0.5 + k * beat, beat, 70, 0.5);
+    for (const hz of chords[Math.floor(k / 3) % 4]) tone(0.5 + k * beat, beat, hz, 0.12);
+  }
+  const song = finish(analyseSong(samples));
+  assert.equal(song.meter, 3);
+  const bars = (song.beats[song.bar] - 0.5) / (3 * beat);
+  assert.ok(Math.abs(bars - Math.round(bars)) < 0.05, `the bar starts ${bars} bars in`);
+});
+
+test('puts blocks on the sound when the players do not keep an even beat', () => {
+  const random = createRandom(5);
+  const truth = [0.5];
+  while (truth[truth.length - 1] < 58) truth.push(truth[truth.length - 1] + 60 / (112 + 14 * Math.sin(truth[truth.length - 1] / 5)) + 0.03 * (random() - 0.5));
+  const song = finish(analyseSong(drums(truth, 60)));
+  assert.equal(song.steady, false);
+  const off = makeLevel(song, 'easy').map((block) => Math.min(...truth.map((time) => Math.abs(time - block.time))));
+  assert.ok(off.filter((x) => x < 0.02).length > off.length * 0.9, `${off.filter((x) => x < 0.02).length} of ${off.length} on a sound`);
+});
+
 const demo = finish(analyseSong(finish(createDemoSong(ANALYSIS_RATE))));
 
 test('finds the beat and the bars of the song that comes with the game', () => {

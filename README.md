@@ -22,6 +22,8 @@ bar downloading videos, separating their sound and playing them hidden, and its 
 | Pause, go on | Push a stick in | P or Esc |
 | Back to the songs | Pause, then hold B or Y for a second | Pause, then the button |
 
+Levels are best for songs with a clear, steady beat. Songs that speed up and slow down work, less exactly.
+
 ## Files
 
 - `beats.js`: finds the beat and makes levels. `LEVELS` holds everything a difficulty changes.

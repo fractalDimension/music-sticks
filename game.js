@@ -2,7 +2,7 @@
 /* global THREE, LEVELS, makeLevel, createScore, multiplierFor */
 /* global songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const EYE_HEIGHT = 1.6;              // metres, laptop only; the headset knows the real height
 const VR_LIFT = 0.15;                // metres added to the real height in a headset
 const HIT_Z = -0.95;                 // where a block is on its beat: in the middle of a held-out saber
@@ -43,9 +43,9 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x080b16);
 scene.fog = new THREE.Fog(0x080b16, 14, 34);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x55607a, 2.6));
-const sun = new THREE.DirectionalLight(0xffffff, 1.4);
-sun.position.set(0.5, 1, 1.5);
-scene.add(sun);
+const lamp = new THREE.DirectionalLight(0xffffff, 1.4);
+lamp.position.set(0.5, 1, 1.5);
+scene.add(lamp);
 const rig = new THREE.Group();       // the player's body; the camera and controllers are its children
 const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 60);
 rig.add(camera);
@@ -71,17 +71,102 @@ function createTexture(width, height, paint) {
   return texture;
 }
 
-// The track, and posts beside it. Violet, because orange and blue mean blocks.
-const pulse = new THREE.MeshBasicMaterial({ color: 0x4a3a8a });
+// The stage: a track with a line for each beat, posts that rise with the loudness, and a far sun
+// that glows on the beat. All violet, because orange and blue mean blocks, and nothing block-shaped.
+const DIM = new THREE.Color(0x3a2d70);
+const BRIGHT = new THREE.Color(0xa58bff);
+const POSTS = 14;
+const LINES = 32;
+const box = new THREE.BoxGeometry(1, 1, 1);
+const pulse = new THREE.MeshBasicMaterial({ color: DIM });
+const addStage = (geometry, material, count) => {
+  const mesh = new THREE.InstancedMesh(geometry, material, count);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  return mesh;
+};
+const edges = addStage(box, pulse, 2);
+[-1.07, 1.07].forEach((x, i) => edges.setMatrixAt(i, tmpM.makeScale(0.05, 0.04, 40).setPosition(x, 0.02, -19)));
+const posts = addStage(box, pulse, POSTS);
+const beatLines = addStage(box, new THREE.MeshBasicMaterial({ color: 0x5a48a8 }), LINES);
+beatLines.count = 0;
+const sun = new THREE.Mesh(new THREE.CircleGeometry(9, 48), new THREE.MeshBasicMaterial({
+  fog: false, transparent: true, depthWrite: false,
+  map: createTexture(256, 256, (ctx) => {
+    const shade = ctx.createLinearGradient(0, 0, 0, 256);
+    shade.addColorStop(0, '#b9a4ff');
+    shade.addColorStop(0.45, '#6a4fc0');
+    shade.addColorStop(0.75, '#1c1738');
+    shade.addColorStop(1, '#080b16');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillStyle = '#080b16';
+    for (let i = 0; i < 6; i++) ctx.fillRect(0, 120 + i * 17, 256, 2 + i * 1.6);
+  }),
+}));
+sun.position.set(0, 4.5, -50);
+sun.renderOrder = -1;                // behind everything
+scene.add(sun);
 {
   const track = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 40).rotateX(-Math.PI / 2).translate(0, 0, -19), new THREE.MeshBasicMaterial({ color: 0x10162a }));
-  const pieces = [];
-  for (const x of [-1.07, 1.07]) pieces.push([x, 0.02, -19, 0.05, 0.04, 40]);
-  for (let z = -4; z > -34; z -= 5) for (const x of [-3.2, 3.2]) pieces.push([x, 1.1, z, 0.07, 2.2, 0.07]);
-  const lines = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), pulse, pieces.length);
-  pieces.forEach(([x, y, z, sx, sy, sz], i) => lines.setMatrixAt(i, tmpM.makeScale(sx, sy, sz).setPosition(x, y, z)));
-  lines.frustumCulled = false;
-  scene.add(track, lines);
+  const places = [];
+  for (let i = 0; i < 260; i++) {
+    const side = Math.random() * Math.PI - Math.PI / 2;
+    const up = Math.random() ** 1.5 * 1.2;
+    places.push(55 * Math.sin(side) * Math.cos(up), 1.5 + 55 * Math.sin(up), -55 * Math.cos(side) * Math.cos(up));
+  }
+  const stars = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(places, 3)),
+    new THREE.PointsMaterial({ color: 0x8f9ac4, size: 2, sizeAttenuation: false, fog: false }));
+  stars.renderOrder = -2;
+  scene.add(track, stars);
+}
+
+const postHeights = new Float32Array(POSTS).fill(0.6);
+function placePosts() {
+  for (let i = 0; i < POSTS; i++) {
+    const height = postHeights[i];
+    posts.setMatrixAt(i, tmpM.makeScale(0.07, height, 0.07).setPosition(i % 2 ? 3.2 : -3.2, height / 2, -4 - (i >> 1) * 4.5));
+  }
+  posts.instanceMatrix.needsUpdate = true;
+}
+function calmStage() {
+  pulse.color.copy(DIM);
+  sun.material.color.setScalar(0.6);
+  beatLines.count = 0;
+  postHeights.fill(0.6);
+  placePosts();
+}
+calmStage();
+
+function updateStage(time, dt) {
+  const { beats, bar, meter, loudness, duration } = round.song.analysis;
+  let i = round.beat || 0;
+  if (i && beats[i] > time) i = 0;
+  while (i < beats.length - 1 && beats[i + 1] <= time) i += 1;
+  round.beat = i;
+  const isFirst = (beat) => (beat - bar + meter) % meter === 0;
+  const since = time - beats[i];
+  const light = since < 0 ? 0 : Math.exp(-since * 6) * (isFirst(i) ? 1 : 0.5);
+  pulse.color.lerpColors(DIM, BRIGHT, light);
+  sun.material.color.setScalar(0.6 + 0.3 * light);
+
+  // The lines come with the blocks, so you can see where the next beats are.
+  let shown = 0;
+  for (let k = Math.max(0, i - 1); k < beats.length && shown < LINES; k++) {
+    const z = blockZ({ time: beats[k] }, time);
+    if (z < -34) break;
+    if (z < 0.8) beatLines.setMatrixAt(shown++, tmpM.makeScale(2.1, 0.008, isFirst(k) ? 0.07 : 0.025).setPosition(0, 0.006, z));
+  }
+  beatLines.count = shown;
+  beatLines.instanceMatrix.needsUpdate = true;
+
+  // Loudness runs away from the player along the posts.
+  for (let k = 0; k < POSTS; k++) {
+    const at = Math.floor((time - (k >> 1) * 0.06) / duration * loudness.length);
+    const height = 0.4 + 0.8 * Math.min(2.2, loudness[at] || 0);
+    postHeights[k] += (height - postHeights[k]) * Math.min(1, dt * (height > postHeights[k] ? 25 : 6));
+  }
+  placePosts();
 }
 
 // ---------------------------------------------------------------- blocks
@@ -522,7 +607,7 @@ function leaveRound() {
   player.stop();
   round = null;
   blockMesh.count = arrowMesh.count = 0;
-  pulse.color.set(0x4a3a8a);
+  calmStage();
   menuReadyAt = performance.now() / 1000 + 1.2;
   if (!inVr()) sabers.forEach(hideSaber);
   setState('menu');
@@ -556,7 +641,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && !in
 const blockZ = (block, time) => HIT_Z - (block.time - time) * round.level.speed;
 const blockY = (block) => round.eyes - ROW_BELOW_EYES[block.row];
 
-function updateRound() {
+function updateRound(dt) {
   const { blocks, level, score } = round;
   const time = songTime();
   const before = round.lastTime === null ? time : round.lastTime;
@@ -587,13 +672,14 @@ function updateRound() {
   blockMesh.count = arrowMesh.count = shown;
   blockMesh.instanceMatrix.needsUpdate = arrowMesh.instanceMatrix.needsUpdate = blockMesh.instanceColor.needsUpdate = true;
   updateCounters();
-  updatePulse(time);
+  updateStage(time, dt);
   if (time > round.end) finishRound();
 }
 
 function tryToCut(block, position, zBefore) {
   for (const saber of sabers) {
     if (!saber.active && !block.double) continue;
+    if (block.double && saber.hand !== block.hand) continue; // side by side, the sabers easily brush the other block
     if (saber.past.length < 2 || !crosses(saber, position.x, position.y, position.z, zBefore, REACH)) continue;
     const across = tmpV.copy(saber.velocity).setZ(0);
     const speed = across.length();
@@ -610,20 +696,6 @@ function tryToCut(block, position, zBefore) {
     return true;
   }
   return false;
-}
-
-// The lines light up on each beat, the strongest at the start of a bar.
-const DIM = new THREE.Color(0x3a2d70);
-const BRIGHT = new THREE.Color(0xa58bff);
-function updatePulse(time) {
-  const { beats, bar } = round.song.analysis;
-  let i = round.beat || 0;
-  if (i && beats[i] > time) i = 0;
-  while (i < beats.length - 1 && beats[i + 1] <= time) i += 1;
-  round.beat = i;
-  const since = time - beats[i];
-  const light = since < 0 ? 0 : Math.exp(-since * 7) * ((i - bar) % 4 === 0 ? 1 : 0.5);
-  pulse.color.lerpColors(DIM, BRIGHT, light);
 }
 
 // ---------------------------------------------------------------- laptop: the mouse holds both sabers
@@ -911,7 +983,7 @@ function frame(milliseconds) {
     renderer.xr.updateCamera(camera); // this frame's head position, not the last one's
     updateHeadset(now, dt);
   } else if (state === 'playing') updateLaptop(now);
-  if (state === 'playing') updateRound();
+  if (state === 'playing') updateRound(dt);
   else if (state === 'menu' && inVr()) updateMenuCubes(now);
   if (state !== 'paused') updateHalves(dt);
   renderer.render(scene, camera);
