@@ -22,7 +22,7 @@ bar downloading videos, separating their sound and playing them hidden, and its 
 | Avoid pink walls | Lean or duck | Hold A or D to lean, S to duck |
 | Choose | Point with a controller and pull its trigger; scroll the songs with a stick, or hold the trigger and drag | Click |
 | Pause, continue | Push a stick in | P or Esc |
-| Restart, main menu | Pause, then the button | Pause, then the button |
+| Restart, main menu, other difficulty | Pause, then the button | Pause, then the button |
 
 "You can fail a level" in the main menu is off at first. When it is on, misses, bombs
 and walls use up energy, clean cuts bring it back, and the song stops when it is empty.

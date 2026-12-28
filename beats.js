@@ -19,25 +19,25 @@ const ROWS = 3;
 // Everything that a difficulty changes.
 const LEVELS = {
   easy: {
-    rate: 1.2,                       // about how many blocks a second, where the song is as loud as usual
-    quick: 0.23, run: 3,             // least seconds between blocks in a quick run, and the most blocks in one
-    gap: 0.4, handGap: 0.45,         // least seconds between other blocks, and between those of one hand
-    doubles: 0.15,                   // how likely the strongest hit of a bar is for both hands
+    rate: 1,                         // about how many blocks a second, where the song is as loud as usual
+    quick: 0.3, run: 3,              // least seconds between blocks in a quick run, and the most blocks in one
+    gap: 0.45, handGap: 0.55,        // least seconds between other blocks, and between those of one hand
+    doubles: 0.1,                    // how likely the strongest hit of a bar is for both hands
     kinds: [1, 0, 0],                // how much it likes each kind of sequence in moves.js, 0 for never
     reach: 4,                        // how fast the end of a saber has to move at most, in metres per second
-    speed: 8,                        // metres per second
+    speed: 7,                        // metres per second
     angle: 80,                       // how far off the arrow a swing may be, in degrees
-    walls: 0.12, bombs: 0.12,        // how likely a wall is in a bar, and a bomb on a beat that has room
-    lose: 0.06, gain: 0.05,          // energy, of 1, when failing is allowed
+    walls: 0.08, bombs: 0.05,        // how likely a wall is in a bar, and a bomb on a beat that has room
+    lose: 0.05, gain: 0.06,          // energy, of 1, when failing is allowed
   },
   medium: {
-    rate: 2.2, quick: 0.14, run: 5, gap: 0.22, handGap: 0.27, doubles: 0.35, kinds: [0.6, 1.3, 0], reach: 6,
-    speed: 10.5, angle: 65, walls: 0.25, bombs: 0.35, lose: 0.08, gain: 0.035,
+    rate: 1.75, quick: 0.2, run: 3, gap: 0.3, handGap: 0.4, doubles: 0.2, kinds: [1, 1.05, 0], reach: 5,
+    speed: 9, angle: 72, walls: 0.16, bombs: 0.15, lose: 0.06, gain: 0.05,
   },
   hard: {
     faint: true,                     // also uses faint sounds, such as soft hi-hats
-    rate: 3.6, quick: 0.1, run: 9, gap: 0.14, handGap: 0.2, doubles: 0.5, kinds: [0.1, 0.9, 1.7], reach: 9,
-    speed: 13, angle: 55, walls: 0.35, bombs: 0.6, lose: 0.09, gain: 0.025,
+    rate: 2.9, quick: 0.13, run: 6, gap: 0.2, handGap: 0.26, doubles: 0.35, kinds: [0.4, 1.1, 1.4], reach: 7,
+    speed: 11, angle: 62, walls: 0.28, bombs: 0.35, lose: 0.08, gain: 0.035,
   },
 };
 
@@ -587,8 +587,12 @@ const multiplierFor = (combo) => (combo >= 30 ? 8 : combo >= 14 ? 4 : combo >= 5
 
 // Without a level nobody can fail. With one, energy runs out and comes back as that level says.
 function createScore(blocks, level = null) {
-  let best = 0;                      // what a perfect round would have earned
-  for (let i = 1; i <= blocks; i++) best += 100 * multiplierFor(i);
+  const perfect = (count) => {       // what a round without mistakes would have earned
+    let points = 0;
+    for (let i = 1; i <= count; i++) points += 100 * multiplierFor(i);
+    return points;
+  };
+  let best = perfect(blocks);
   return {
     points: 0, combo: 0, longest: 0, cut: 0, bad: 0, missed: 0, bombs: 0, walls: 0, energy: 0.6, over: false,
     // quality from 0 to 1: how well the swing follows the arrow through the middle.
@@ -608,6 +612,8 @@ function createScore(blocks, level = null) {
       if (level) this.energy = Math.max(0, this.energy - level.lose * times);
       if (this.energy < 1e-9) this.over = true; // a cut in the same moment doesn't undo it
     },
+    // Another difficulty in the middle of a song: this many blocks in all, and the rules of that level.
+    change(total, rules) { best = perfect(total); level = rules; },
     share() { return best ? this.points / best : 0; },
     stars() { const s = this.share(); return s > 0.8 ? 3 : s > 0.5 ? 2 : 1; },
   };

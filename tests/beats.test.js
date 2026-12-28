@@ -153,6 +153,17 @@ test('a perfect round scores 100 percent, and a miss ends the streak', () => {
   assert.deepEqual([score.combo, score.longest, score.missed], [0, 50, 1]);
 });
 
+test('changing the difficulty in the middle of a song keeps the score fair', () => {
+  const score = createScore(100, LEVELS.hard);
+  for (let i = 0; i < 40; i++) score.hit(1);
+  score.change(60, LEVELS.easy);     // 20 more blocks on easy
+  for (let i = 0; i < 20; i++) score.hit(1);
+  assert.equal(score.share(), 1);
+  const { energy } = score;
+  score.fail('missed');
+  assert.ok(Math.abs(energy - score.energy - LEVELS.easy.lose) < 1e-9);
+});
+
 test('energy only runs out when failing is allowed', () => {
   const safe = createScore(50);
   const risky = createScore(50, LEVELS.hard);
@@ -178,7 +189,7 @@ test('levels are more than the main beat', () => {
     assert.ok(between.length > blocks.length * 0.2, `${between.length} of ${blocks.length} between the beats`);
     const times = [...new Set(blocks.map(({ time }) => time))];
     const quick = times.filter((time, i) => i > 1 && time - times[i - 2] < 0.55);
-    assert.ok(quick.length > 3, `${quick.length} times three in quick succession`);
+    if (name !== 'easy') assert.ok(quick.length > 3, `${quick.length} times three in quick succession`);
   }
 });
 
@@ -226,10 +237,10 @@ test('every sequence flows, also around and in a mirror', () => {
 test('levels chain many sequences, and harder ones reach to the other side', () => {
   const reaching = (name) => makeLevel(demo, name).blocks.filter(({ hand, column }) => (hand ? column < 2 : column > 1)).length;
   assert.equal(reaching('easy'), 0);
-  assert.ok(reaching('hard') > 30 && reaching('hard') > 2 * reaching('medium'), `${reaching('medium')}, ${reaching('hard')}`);
+  assert.ok(reaching('hard') > 20 && reaching('hard') > 2 * reaching('medium'), `${reaching('medium')}, ${reaching('hard')}`);
   for (const name of Object.keys(LEVELS)) {
     const { blocks } = makeLevel(demo, name);
-    assert.ok(new Set(blocks.map((block) => block.name)).size > 7);
+    assert.ok(new Set(blocks.map((block) => block.name)).size > (name === 'easy' ? 5 : 7));
     assert.ok(blocks.filter((block) => block.name === 'single').length < blocks.length * 0.12);
   }
 });
