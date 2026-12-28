@@ -2,7 +2,7 @@
 /* global THREE, LEVELS, makeLevel, createScore, multiplierFor */
 /* global COLUMN_WIDTH, ROW_HEIGHT, DEMO, createSky, songIntensity, songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
 
-const VERSION = '0.8.0';              // the same as in index.html
+const VERSION = '0.9.0';              // the same as in index.html
 const EYE_HEIGHT = 1.6;              // metres, laptop only; the headset knows the real height
 const VR_LIFT = 0.15;                // metres added to the real height in a headset
 // Metres from the player to a block on its beat. The swing meets it a little later, when it is nearer.
@@ -474,11 +474,14 @@ const mainMenu = createMenu(1280, 800, 2, () => [
   { x: 730, y: 560, w: 510, h: 80, text: `You can fail a level: ${canFail ? 'Yes' : 'No'}`, chosen: canFail, run: () => allowFailing(!canFail) },
   { ...START, text: 'Start round', main: true, run: () => startRound() },
 ]);
-const pauseMenu = createMenu(640, 730, 0.9, () => [
-  { x: 60, y: 140, w: 520, h: 110, text: 'Continue', main: true, run: () => resume() },
-  { x: 60, y: 275, w: 520, h: 110, text: 'Restart level', run: () => restart() },
-  { x: 60, y: 410, w: 520, h: 110, text: 'Main menu', run: () => leaveRound() },
-  ...distanceChoices(60, 520, 550),
+const pauseMenu = createMenu(640, 850, 0.95, () => [
+  { x: 60, y: 135, w: 520, h: 100, text: 'Continue', main: true, run: () => resume() },
+  { x: 60, y: 250, w: 520, h: 100, text: 'Restart level', run: () => restart() },
+  { x: 60, y: 365, w: 520, h: 100, text: 'Main menu', run: () => leaveRound() },
+  ...Object.keys(LEVEL_NAMES).map((level, i) => ({
+    x: 60 + i * 178, y: 540, w: 164, h: 85, text: LEVEL_NAMES[level], chosen: round.difficulty === level, run: () => changeLevel(level),
+  })),
+  ...distanceChoices(60, 520, 665),
 ]);
 // The songs have a picture of their own, so that scrolling draws only them again.
 const songList = createPanel(LIST.w / mainMenu.width * mainMenu.metres, LIST.h / mainMenu.width * mainMenu.metres, LIST.w);
@@ -584,7 +587,7 @@ function paintMainMenu() {
       else for (let i = 0; i < 3; i++) drawStar(ctx, 752 + i * 52, 194, 24, i < score.stars() ? '#ffd35c' : '#34406a');
       write(ctx, `${score.points} points`, failed ? 975 : 900, 208, 32, '#ffffff', 600, failed ? 265 : 340);
       write(ctx, `${score.cut} of ${blocks} cut, longest streak ${score.longest}`, 730, 248, 28, QUIET, 500, 510);
-      write(ctx, [record && 'New best', describeHits(score)].filter(Boolean).join(', '), 730, 284, 28, QUIET, 500, 510);
+      write(ctx, [record && 'New best', lastResult.mixed && 'Mixed difficulty', describeHits(score)].filter(Boolean).join(', '), 730, 284, 28, QUIET, 500, 510);
     } else if (menuNote) write(ctx, menuNote, 730, 230, 30, QUIET, 500, 510);
     else {
       const best = bestScore(selected, difficulty);
@@ -598,10 +601,11 @@ function paintMainMenu() {
 function paintPauseMenu() {
   pauseMenu.texture.repaint((ctx) => {
     ctx.fillStyle = '#161e38';
-    ctx.fillRect(0, 0, 640, 730);
+    ctx.fillRect(0, 0, 640, 850);
     write(ctx, 'Paused', 60, 95, 56, '#ffffff', 700);
-    write(ctx, 'Pushing a stick in also continues', 60, 690, 28, QUIET);
-    paintDistance(ctx, 60, 520, 550);
+    write(ctx, 'Pushing a stick in also continues', 60, 805, 28, QUIET);
+    write(ctx, 'Difficulty, from here on', 60, 520, 32, QUIET, 600);
+    paintDistance(ctx, 60, 520, 665);
     for (const choice of pauseMenu.choices()) paintChoice(ctx, choice);
   });
 }
@@ -767,7 +771,8 @@ let canFail = memory.get('canFail', false) === true;
 let distance = memory.get('distance', DISTANCE.usual);
 let autoplay = options.has('auto');  // plays by itself, to look at and to test
 
-const bestKey = (song, level) => `best.${song.id}.${level}`;
+// A new number starts new best scores, when levels have become so much easier that old ones can't be reached.
+const bestKey = (song, level) => `best2.${song.id}.${level}`;
 const bestScore = (song, level) => memory.get(bestKey(song, level), 0);
 const inVr = () => renderer.xr.isPresenting;
 const songTime = () => player.time() - offset / 1000;
@@ -786,7 +791,7 @@ function setState(next) {
   energyBar.visible = state !== 'menu' && round.canFail;
   if (vr && state !== 'playing') placeMenu();
   if (state === 'menu') { drawMenu(); paintMainMenu(); }
-  if (state === 'paused' && vr) paintPauseMenu();
+  if (state === 'paused') showPause();
 }
 
 const columnX = ({ column }) => (column - 1.5) * COLUMN_WIDTH;
@@ -795,12 +800,50 @@ const columnX = ({ column }) => (column - 1.5) * COLUMN_WIDTH;
 function beginRound() {
   for (const thing of [...round.blocks, ...round.bombs, ...round.walls]) thing.done = false;
   for (const saber of sabers) saber.past.length = 0;
+  if (round.from) Object.assign(round, layOut(round.song, difficulty)); // blocks were left out at a change of difficulty
+  Object.assign(round, { from: 0, total: round.blocks.length, used: new Set([round.difficulty]) });
   Object.assign(round, { score: createScore(round.blocks.length, round.canFail ? round.level : null), first: 0, lastTime: null, beat: 0 });
   if (inVr()) faceTrack(); else resetCamera();
   round.eyes = eyeHeight();
   updateCounters();
   player.play(round.buffer, -LEAD_IN);
   setState('playing');
+}
+
+// Everything in a round that depends on the difficulty, from a moment in the song on.
+function layOut(song, difficulty, from = 0) {
+  const { blocks, bombs, walls } = makeLevel(song.analysis, difficulty);
+  return {
+    level: LEVELS[difficulty], difficulty, from,
+    end: blocks.length ? Math.min(song.analysis.duration + 0.5, blocks[blocks.length - 1].time + 4) : 0,
+    blocks: blocks.filter((block) => block.time > from).map((block) => ({
+      ...block, x: columnX(block),
+      // The way of the swing, across the block: down is 0 degrees.
+      way: new THREE.Vector3(Math.sin(block.angle * Math.PI / 180), -Math.cos(block.angle * Math.PI / 180), 0),
+      turn: new THREE.Quaternion().setFromAxisAngle(Z_AXIS, block.angle * Math.PI / 180),
+    })),
+    bombs: bombs.filter((bomb) => bomb.time > from).map((bomb) => ({ ...bomb, x: columnX(bomb) })),
+    walls: walls.filter((wall) => wall.from > from).map((wall) => ({ ...wall })),
+  };
+}
+
+// While paused: the song goes on from here with the blocks of another difficulty, and keeps its score.
+function changeLevel(level) {
+  if (state !== 'paused' || level === round.difficulty) return;
+  const next = layOut(round.song, level, Math.max(0.001, round.pausedAt));
+  if (!next.end) return;             // this one has no blocks in this song
+  const { score } = round;
+  Object.assign(round, next, { first: 0, total: score.cut + score.bad + score.missed + next.blocks.length });
+  score.change(round.total, round.canFail ? round.level : null);
+  blockMesh.count = arrowMesh.count = 0; // those that were on their way are gone
+  hideDangers();
+  difficulty = level;
+  memory.set('level', level);
+  showPause();
+}
+function showPause() {
+  for (const button of $('paused-levels').children) button.setAttribute('aria-pressed', button.dataset.level === round.difficulty);
+  if (inVr()) paintPauseMenu();
 }
 
 async function startRound() {
@@ -822,23 +865,11 @@ async function startRound() {
     menuNote = 'This song could not be read.';
   }
   busy = null;
-  const { blocks, bombs, walls } = ready ? makeLevel(song.analysis, difficulty) : { blocks: [] };
-  if (ready && !blocks.length) menuNote = 'No beat found in this song.';
-  if (!blocks.length) { say(menuNote); setState('menu'); return; }
+  const plan = ready ? layOut(song, difficulty) : { blocks: [] };
+  if (ready && !plan.blocks.length) menuNote = 'No beat found in this song.';
+  if (!plan.blocks.length) { say(menuNote); setState('menu'); return; }
   say('');
-  round = {
-    song, buffer: ready.buffer, level: LEVELS[difficulty], difficulty, canFail,
-    intensity: songIntensity(song.analysis),
-    end: Math.min(song.analysis.duration + 0.5, blocks[blocks.length - 1].time + 4),
-    blocks: blocks.map((block) => ({
-      ...block, x: columnX(block),
-      // The way of the swing, across the block: down is 0 degrees.
-      way: new THREE.Vector3(Math.sin(block.angle * Math.PI / 180), -Math.cos(block.angle * Math.PI / 180), 0),
-      turn: new THREE.Quaternion().setFromAxisAngle(Z_AXIS, block.angle * Math.PI / 180),
-    })),
-    bombs: bombs.map((bomb) => ({ ...bomb, x: columnX(bomb) })),
-    walls: walls.map((wall) => ({ ...wall })),
-  };
+  round = { song, buffer: ready.buffer, canFail, intensity: songIntensity(song.analysis), ...plan };
   beginRound();
   if (document.hidden && !inVr()) pause();
 }
@@ -846,7 +877,7 @@ async function startRound() {
 function finishRound(failed = false) {
   if (failed) player.stop(1.2, 0.3); else player.stop(0.6);
   const { score, song } = round;
-  lastResult = { score, failed, blocks: round.blocks.length, record: !failed && score.points > bestScore(song, round.difficulty) };
+  lastResult = { score, failed, blocks: round.total, mixed: round.used.size > 1, record: !failed && round.used.size === 1 && score.points > bestScore(song, round.difficulty) };
   if (lastResult.record && !autoplay) memory.set(bestKey(song, round.difficulty), score.points);
   leaveRound();
   $('menu').scrollTop = 0;
@@ -875,6 +906,7 @@ function resume() {
   startAudio();
   for (const saber of sabers) saber.past.length = 0;
   round.lastTime = null;
+  round.used.add(round.difficulty);
   player.play(round.buffer, Math.max(-LEAD_IN, round.pausedAt + offset / 1000 - REWIND));
   setState('playing');
 }
@@ -1036,6 +1068,7 @@ canvas.addEventListener('pointermove', (event) => {
 $('play').addEventListener('click', () => { $('play').blur(); startRound(); });
 $('resume').addEventListener('click', resume);
 $('restart').addEventListener('click', () => { $('restart').blur(); restart(); });
+for (const button of $('paused-levels').children) button.addEventListener('click', () => { button.blur(); changeLevel(button.dataset.level); });
 $('quit').addEventListener('click', () => { if (state === 'paused') leaveRound(); });
 document.addEventListener('keydown', (event) => {
   if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1264,7 +1297,7 @@ function drawMenu() {
     const { score, blocks, record, failed } = lastResult;
     const stars = failed ? 'Level failed.' : '★'.repeat(score.stars()) + '☆'.repeat(3 - score.stars());
     const hits = describeHits(score);
-    $('result').textContent = `${stars}  ${score.points} points${record ? ', your best' : ''}. ${score.cut} of ${blocks} cut, longest streak ${score.longest}.${hits && ` ${hits}.`}`;
+    $('result').textContent = `${stars}  ${score.points} points${record ? ', your best' : ''}. ${score.cut} of ${blocks} cut, longest streak ${score.longest}.${hits && ` ${hits}.`}${lastResult.mixed ? ' With more than one difficulty, so it does not count as a best score.' : ''}`;
   }
 }
 function chooseSong(song) {
