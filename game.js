@@ -1,14 +1,14 @@
 'use strict';
 /* global THREE, LEVELS, makeLevel, createScore, multiplierFor */
-/* global DEMO, createSky, songIntensity, songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
+/* global COLUMN_WIDTH, ROW_HEIGHT, DEMO, createSky, songIntensity, songs, loadSongs, loadSong, addSong, removeSong, startAudio, player, playEffect, audio */
 
-const VERSION = '0.7.0';              // the same as in index.html
+const VERSION = '0.8.0';              // the same as in index.html
 const EYE_HEIGHT = 1.6;              // metres, laptop only; the headset knows the real height
 const VR_LIFT = 0.15;                // metres added to the real height in a headset
-const HIT_Z = -1.25;                 // where a block is on its beat: at the outer part of a held-out saber
+// Metres from the player to a block on its beat. The swing meets it a little later, when it is nearer.
+const DISTANCE = { usual: 1.7, least: 1.1, most: 2.5, step: 0.1 };
 const GONE_Z = 0.35;                 // where a block counts as missed
-const COLUMN_WIDTH = 0.42;
-const ROW_BELOW_EYES = [0.82, 0.5, 0.18]; // metres, so nobody has to look up
+const TOP_ROW = 0.16;                // metres below the eyes, so nobody has to look up
 const BLOCK = 0.36;                  // the size that is seen
 const REACH = 0.25;                  // half the size that can be hit, a little more than is seen
 const SABER = { from: 0.08, to: 1.05 }; // metres from the hand
@@ -445,7 +445,7 @@ function updateCounters() {
 const FRONT = 10;                    // drawn after the stage, so that nothing of it covers a menu
 const ROW = 100;                     // height of a song in the list
 const LIST = { x: 40, y: 150, w: 640, h: 560 };
-const START = { x: 730, y: 650, w: 510, h: 110 };
+const START = { x: 730, y: 665, w: 510, h: 95 };
 const LEVEL_NAMES = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
 
 function createMenu(width, height, metres, choices) {
@@ -454,18 +454,31 @@ function createMenu(width, height, metres, choices) {
   mesh.renderOrder = FRONT;
   return { mesh, texture, width, height, metres, choices };
 }
+// How far away the blocks are on their beat: nearer and farther, with the metres between the buttons.
+const distanceChoices = (x, w, y) => [
+  { x, y, w: 80, h: 80, text: '−', off: distance <= DISTANCE.least, run: () => changeDistance(-1) },
+  { x: x + w - 80, y, w: 80, h: 80, text: '+', off: distance >= DISTANCE.most, run: () => changeDistance(1) },
+];
+function paintDistance(ctx, x, w, y) {
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = font(30, 600);
+  ctx.fillText(`Block distance: ${distance.toFixed(1)} m`, x + w / 2, y + 51);
+}
 // The choices that can be made now: { x, y, w, h, text, run, chosen, main }.
 const mainMenu = createMenu(1280, 800, 2, () => [
   ...Object.keys(LEVEL_NAMES).map((level, i) => ({
-    x: 730 + i * 175, y: 385, w: 160, h: 90, text: LEVEL_NAMES[level], chosen: difficulty === level, run: () => chooseLevel(level),
+    x: 730 + i * 175, y: 350, w: 160, h: 80, text: LEVEL_NAMES[level], chosen: difficulty === level, run: () => chooseLevel(level),
   })),
-  { x: 730, y: 515, w: 510, h: 90, text: `You can fail a level: ${canFail ? 'Yes' : 'No'}`, chosen: canFail, run: () => allowFailing(!canFail) },
+  ...distanceChoices(730, 510, 455),
+  { x: 730, y: 560, w: 510, h: 80, text: `You can fail a level: ${canFail ? 'Yes' : 'No'}`, chosen: canFail, run: () => allowFailing(!canFail) },
   { ...START, text: 'Start round', main: true, run: () => startRound() },
 ]);
-const pauseMenu = createMenu(640, 620, 0.9, () => [
+const pauseMenu = createMenu(640, 730, 0.9, () => [
   { x: 60, y: 140, w: 520, h: 110, text: 'Continue', main: true, run: () => resume() },
   { x: 60, y: 275, w: 520, h: 110, text: 'Restart level', run: () => restart() },
   { x: 60, y: 410, w: 520, h: 110, text: 'Main menu', run: () => leaveRound() },
+  ...distanceChoices(60, 520, 550),
 ]);
 // The songs have a picture of their own, so that scrolling draws only them again.
 const songList = createPanel(LIST.w / mainMenu.width * mainMenu.metres, LIST.h / mainMenu.width * mainMenu.metres, LIST.w);
@@ -494,8 +507,8 @@ function showSelected() {
   scroll = Math.min(scroll, furthest());
 }
 
-function paintChoice(ctx, { x, y, w, h, text, chosen, main }) {
-  ctx.globalAlpha = busy ? 0.45 : 1;
+function paintChoice(ctx, { x, y, w, h, text, chosen, main, off }) {
+  ctx.globalAlpha = busy || off ? 0.45 : 1;
   ctx.fillStyle = main ? '#1f8a57' : chosen ? '#3d4b7d' : '#2a3453';
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, 14);
@@ -558,7 +571,7 @@ function paintMainMenu() {
     write(ctx, `v${VERSION}`, 1130, 70, 30, QUIET);
     write(ctx, 'Songs', 40, 132, 32, QUIET, 600);
     write(ctx, furthest() ? 'Scroll with a stick, or hold the trigger and drag' : 'Add more songs on the web page, outside VR', 40, 755, 27, QUIET);
-    write(ctx, selected.name, 730, 170, 42, '#ffffff', 700, 510);
+    write(ctx, selected.name, 730, 150, 42, '#ffffff', 700, 510);
     if (busy) {
       write(ctx, 'Getting the song ready…', 730, 230, 32, QUIET);
       ctx.fillStyle = '#34406a';
@@ -567,26 +580,28 @@ function paintMainMenu() {
       ctx.fillRect(730, 256, 510 * busy.progress, 20);
     } else if (lastResult) {
       const { score, failed, record, blocks } = lastResult;
-      if (failed) write(ctx, 'Level failed', 730, 228, 40, '#ffffff', 700);
-      else for (let i = 0; i < 3; i++) drawStar(ctx, 752 + i * 52, 212, 24, i < score.stars() ? '#ffd35c' : '#34406a');
-      write(ctx, `${score.points} points`, failed ? 975 : 900, 226, 32, '#ffffff', 600, failed ? 265 : 340);
-      write(ctx, `${score.cut} of ${blocks} cut, longest streak ${score.longest}`, 730, 270, 28, QUIET, 500, 510);
-      write(ctx, [record && 'New best score', describeHits(score)].filter(Boolean).join(', '), 730, 306, 28, QUIET, 500, 510);
+      if (failed) write(ctx, 'Level failed', 730, 210, 40, '#ffffff', 700);
+      else for (let i = 0; i < 3; i++) drawStar(ctx, 752 + i * 52, 194, 24, i < score.stars() ? '#ffd35c' : '#34406a');
+      write(ctx, `${score.points} points`, failed ? 975 : 900, 208, 32, '#ffffff', 600, failed ? 265 : 340);
+      write(ctx, `${score.cut} of ${blocks} cut, longest streak ${score.longest}`, 730, 248, 28, QUIET, 500, 510);
+      write(ctx, [record && 'New best', describeHits(score)].filter(Boolean).join(', '), 730, 284, 28, QUIET, 500, 510);
     } else if (menuNote) write(ctx, menuNote, 730, 230, 30, QUIET, 500, 510);
     else {
       const best = bestScore(selected, difficulty);
       write(ctx, best ? `Best score: ${best}` : 'No score yet', 730, 230, 32, QUIET);
     }
-    write(ctx, 'Difficulty', 730, 364, 32, QUIET, 600);
+    paintDistance(ctx, 730, 510, 455);
+    write(ctx, 'Difficulty', 730, 336, 32, QUIET, 600);
     for (const choice of mainMenu.choices()) paintChoice(ctx, choice);
   });
 }
 function paintPauseMenu() {
   pauseMenu.texture.repaint((ctx) => {
     ctx.fillStyle = '#161e38';
-    ctx.fillRect(0, 0, 640, 620);
+    ctx.fillRect(0, 0, 640, 730);
     write(ctx, 'Paused', 60, 95, 56, '#ffffff', 700);
-    write(ctx, 'Pushing a stick in also continues', 60, 575, 28, QUIET);
+    write(ctx, 'Pushing a stick in also continues', 60, 690, 28, QUIET);
+    paintDistance(ctx, 60, 520, 550);
     for (const choice of pauseMenu.choices()) paintChoice(ctx, choice);
   });
 }
@@ -749,6 +764,7 @@ let busy = null;                     // { progress } while a song is being read
 let menuNote = '';
 let offset = Number(memory.get('offset', 0)) || 0; // milliseconds that the player hears the song late
 let canFail = memory.get('canFail', false) === true;
+let distance = memory.get('distance', DISTANCE.usual);
 let autoplay = options.has('auto');  // plays by itself, to look at and to test
 
 const bestKey = (song, level) => `best.${song.id}.${level}`;
@@ -874,8 +890,8 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------------------------------------------------------------- a round
 
-const blockZ = (block, time) => HIT_Z - (block.time - time) * round.level.speed;
-const blockY = (block) => round.eyes - ROW_BELOW_EYES[block.row];
+const blockZ = (block, time) => -distance - (block.time - time) * round.level.speed;
+const blockY = (block) => round.eyes - TOP_ROW - (2 - block.row) * ROW_HEIGHT;
 
 function updateRound(dt) {
   const { blocks, level, score } = round;
@@ -891,7 +907,7 @@ function updateRound(dt) {
     const z = blockZ(block, time);
     if (z < -34) break;
     position.set(block.x, blockY(block), z);
-    if (z > -2.6 && tryToCut(block, position, blockZ(block, before))) continue;
+    if (z > -distance - 1.3 && tryToCut(block, position, blockZ(block, before))) continue;
     if (z > GONE_Z) {
       block.done = true;
       score.fail('missed');
@@ -924,7 +940,7 @@ function updateBombs(time, before) {
     if (z > GONE_Z) { bomb.done = true; continue; }
     const y = blockY(bomb);
     // Any touch counts, however slow.
-    const saber = z > -2.6 && sabers.find((other) => other.active && crosses(other, bomb.x, y, z, blockZ(bomb, before), BOMB * 0.75));
+    const saber = z > -distance - 1.3 && sabers.find((other) => other.active && crosses(other, bomb.x, y, z, blockZ(bomb, before), BOMB * 0.75));
     if (saber) {
       bomb.done = true;
       round.score.fail('bombs');
@@ -984,7 +1000,7 @@ function updateWalls(time, dt) {
 
 function tryToCut(block, position, zBefore) {
   for (const saber of sabers) {
-    if (!saber.active && !block.double) continue;
+    if (!saber.active) continue;
     if (block.double && saber.hand !== block.hand) continue; // side by side, the sabers easily brush the other block
     if (saber.past.length < 2 || !crosses(saber, position.x, position.y, position.z, zBefore, REACH)) continue;
     const across = tmpV.copy(saber.velocity).setZ(0);
@@ -995,10 +1011,12 @@ function tryToCut(block, position, zBefore) {
     // The other saber often brushes a block on its way back. Only a real cut with it is a mistake.
     if (saber.hand !== block.hand && straight < 0.5) continue;
     const good = saber.hand === block.hand && straight >= Math.cos(round.level.angle * Math.PI / 180);
-    block.done = true;
-    block.cutAt = round.lastTime;
-    if (good) round.score.hit(Math.max(0, straight)); else round.score.fail('bad');
-    throwHalves(position, good ? colors[block.hand] : new THREE.Color(0x6b7288), across.clone(), speed);
+    const withIt = block.double && !inVr() && !autoplay ? round.blocks.filter((other) => !other.done && other.time === block.time && other !== block) : [];
+    for (const cut of [block, ...withIt]) {
+      cut.done = true;
+      if (good) round.score.hit(Math.max(0, straight)); else round.score.fail('bad');
+      throwHalves(position.clone().setX(cut.x).setY(blockY(cut)), good ? colors[cut.hand] : new THREE.Color(0x6b7288), cut === block ? across.clone() : cut.way.clone(), speed);
+    }
     playEffect(good ? 'cut' : 'bad', position.x * 0.6);
     vibrate(handOf(saber), good ? 0.7 : 0.25);
     return true;
@@ -1007,7 +1025,8 @@ function tryToCut(block, position, zBefore) {
 }
 
 // ---------------------------------------------------------------- laptop: the mouse holds both sabers
-// The saber on the mouse's side follows it, and the other one does the same in a mirror, for doubles.
+// The mouse holds one saber, the one that the next block there needs, and the other moves in a mirror.
+// Of two blocks for both hands, it is enough to cut one.
 
 const mouse = { x: 0, y: 0 };
 canvas.addEventListener('pointermove', (event) => {
@@ -1049,7 +1068,7 @@ const shoulder = new THREE.Vector3();
 const lookAt = new THREE.Matrix4();
 // Holds a saber so that it goes through a point at the place where blocks are on their beat.
 function pointSaber(saber, x, y, now) {
-  target.set(x, y, HIT_Z);
+  target.set(x, y, -distance);
   shoulder.set(saber.hand ? 0.2 : -0.2, EYE_HEIGHT - 0.55, 0.15);
   tmpQ.setFromRotationMatrix(lookAt.lookAt(shoulder, target, UP));
   shoulder.sub(target).normalize().multiplyScalar(0.75).add(target);
@@ -1059,12 +1078,17 @@ function updateLaptop(now, dt) {
   leanLaptop(dt);
   if (autoplay) { playByItself(now); return; }
   target.set(mouse.x, mouse.y, 0.5).unproject(camera).sub(camera.position);
-  const reach = (HIT_Z - camera.position.z) / target.z;
+  const reach = (-distance - camera.position.z) / target.z;
   const x = THREE.MathUtils.clamp(target.x * reach, -1.2, 1.2);
   const y = THREE.MathUtils.clamp(camera.position.y + target.y * reach, 0.3, 1.9);
+  const time = songTime();
+  const near = round.blocks.find((block) => !block.done && block.time > time - 0.15 && Math.abs(block.x - x) < 0.4);
+  const hand = near && near.time < time + 0.6 ? near.hand : x >= 0 ? 1 : 0;
   for (const saber of sabers) {
-    saber.active = (saber.hand === 1) === (x >= 0);
-    pointSaber(saber, Math.abs(x) * (saber.hand ? 1 : -1), y, now);
+    const active = saber.hand === hand;
+    if (saber.active !== active) saber.past.length = 0; // it jumps over to the mouse, and must not cut on the way
+    saber.active = active;
+    pointSaber(saber, active ? x : -x, y, now);
   }
 }
 function playByItself(now) {
@@ -1074,11 +1098,15 @@ function playByItself(now) {
     const k = mine.findIndex((block) => block.time > time - 0.09);
     const next = mine[k < 0 ? mine.length - 1 : k];
     // In a straight line through the block in the 0.18 s around its beat, and there from the last one.
-    const place = (block, share) => new THREE.Vector3(block.x, blockY(block), 0).addScaledVector(block.way, share * 0.4);
+    const place = (block, share) => {
+      const pair = mine.filter((other) => other.time === block.time); // two in one swing: through the middle of both
+      const middle = (value) => (value(pair[0]) + value(pair[pair.length - 1])) / 2;
+      return new THREE.Vector3(middle((other) => other.x), middle(blockY), 0).addScaledVector(block.way, share * (pair.length > 1 ? 0.65 : 0.4));
+    };
     const until = next.time - 0.09;
     let point = place(next, Math.min(1, (time - next.time) / 0.09));
     if (time < until) {
-      const last = mine[k - 1];
+      const last = mine.slice(0, Math.max(0, k)).reverse().find((block) => block.time < next.time);
       const start = last ? last.time + 0.09 : until - 1;
       point = (last ? place(last, 1) : place(next, -1)).lerp(place(next, -1), THREE.MathUtils.clamp((time - start) / Math.max(0.01, until - start), 0, 1));
     }
@@ -1253,6 +1281,11 @@ function chooseLevel(level) {
   memory.set('level', level);
   drawMenu();
   paintMainMenu();
+}
+function changeDistance(steps) {
+  distance = Math.round(THREE.MathUtils.clamp(distance + steps * DISTANCE.step, DISTANCE.least, DISTANCE.most) * 10) / 10;
+  memory.set('distance', distance);
+  if (state === 'paused') paintPauseMenu(); else paintMainMenu();
 }
 function allowFailing(yes) {
   canFail = yes;

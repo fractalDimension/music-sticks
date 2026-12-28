@@ -34,6 +34,7 @@ Levels are best for songs with a clear, steady beat. Songs that speed up and slo
 
 ## Files
 
+- `moves.js`: the sequences of blocks that levels are chained from, and how arms can move. New ones go in its list.
 - `beats.js`: finds the beat and makes levels. `LEVELS` holds everything a difficulty changes.
 - `demo.js`: the included song, made of plain waves.
 - `songs.js`: reading, remembering and playing songs. `player.time()` is the clock for everything.

@@ -1,4 +1,6 @@
 'use strict';
+/* global placeBlocks, createMove, COLUMN_WIDTH, ROW_HEIGHT */
+if (typeof module !== 'undefined') Object.assign(globalThis, require('./moves.js'));
 // Finds the beat of a song and turns it into a level. No three.js and no page here, so node can test it.
 
 const ANALYSIS_RATE = 22050;         // samples per second that analyseSong expects
@@ -20,20 +22,21 @@ const LEVELS = {
     rate: 1.2,                       // about how many blocks a second, where the song is as loud as usual
     quick: 0.23, run: 3,             // least seconds between blocks in a quick run, and the most blocks in one
     gap: 0.4, handGap: 0.45,         // least seconds between other blocks, and between those of one hand
-    doubles: 0.15, stacks: 0,        // how likely the strongest hit of a bar is for both hands, or two high
-    diagonals: 0, sideways: 0,       // how likely a swing is slanted, or level
+    doubles: 0.15,                   // how likely the strongest hit of a bar is for both hands
+    kinds: [1, 0, 0],                // how much it likes each kind of sequence in moves.js, 0 for never
+    reach: 4,                        // how fast the end of a saber has to move at most, in metres per second
     speed: 8,                        // metres per second
     angle: 80,                       // how far off the arrow a swing may be, in degrees
     walls: 0.12, bombs: 0.12,        // how likely a wall is in a bar, and a bomb on a beat that has room
     lose: 0.06, gain: 0.05,          // energy, of 1, when failing is allowed
   },
   medium: {
-    rate: 2.2, quick: 0.14, run: 5, gap: 0.22, handGap: 0.27, doubles: 0.35, stacks: 0.15, diagonals: 0.3, sideways: 0.12,
+    rate: 2.2, quick: 0.14, run: 5, gap: 0.22, handGap: 0.27, doubles: 0.35, kinds: [0.6, 1.3, 0], reach: 6,
     speed: 10.5, angle: 65, walls: 0.25, bombs: 0.35, lose: 0.08, gain: 0.035,
   },
   hard: {
     faint: true,                     // also uses faint sounds, such as soft hi-hats
-    rate: 3.6, quick: 0.1, run: 9, gap: 0.14, handGap: 0.2, doubles: 0.5, stacks: 0.25, diagonals: 0.45, sideways: 0.15,
+    rate: 3.6, quick: 0.1, run: 9, gap: 0.14, handGap: 0.2, doubles: 0.5, kinds: [0.1, 0.9, 1.7], reach: 9,
     speed: 13, angle: 55, walls: 0.35, bombs: 0.6, lose: 0.09, gain: 0.025,
   },
 };
@@ -355,14 +358,11 @@ function songIntensity({ loudness, onsets, duration }) {
 
 // ---------------------------------------------------------------- making a level
 
-const LEFT = 0;
-const RIGHT = 1;
 const BOMB_ROOM = 0.3;               // seconds between a bomb and the blocks on its side
 const DOUBLE_ROOM = 0.32;            // seconds without other blocks around one for both hands
-const REST = 0.8;                    // seconds in which a hand can get ready for the same swing again
 
 // Returns what comes at the player, each list in order of time:
-// blocks: { time, hand, column, row, angle, down, double, stack }. The angle is that of the swing: 0 is down,
+// blocks: { time, hand, column, row, angle, double, stack, name }. The angle is that of the swing: 0 is down,
 //   180 is up, and 45 is down and to the right.
 // bombs: { time, column, row }, which no saber should touch.
 // walls: { from, to, kind }, to keep the head out of. 'left' and 'right' fill that half of the
@@ -371,7 +371,10 @@ function makeLevel(song, difficulty, { from = 1.5 } = {}) {
   const level = LEVELS[difficulty];
   const times = pickTimes(song, level, from);
   const walls = placeWalls(song, level, times);
-  const blocks = placeBlocks(times, level, walls);
+  const blocks = placeBlocks(times, level, createRandom(times.length * 31 + song.beats.length), (time) => {
+    const wall = walls.find((other) => isIn(other, time));
+    return wall && wall.kind;
+  });
   return { blocks, walls, bombs: placeBombs(song, level, blocks, walls) };
 }
 
@@ -396,24 +399,38 @@ function placeWalls({ beats, meter, bar }, level, times) {
   return walls;
 }
 
-// Bombs hang where a hand has just left: high after a swing down, low after a swing up. So they
-// are only in the way of a saber that does something else than wait for its next block.
+// Bombs hang at the outside, where no saber is or has to pass on its way to the next block. So they are
+// only in the way of a saber that does something else.
 function placeBombs({ beats, duration }, level, blocks, walls) {
   const random = createRandom(beats.length * 13 + blocks.length);
   const room = Math.max(BOMB_ROOM, level.handGap * 0.45);
   const bombs = [];
+  const moves = blocks.map((block) => ({ time: block.time, ...createMove(block.hand, block.column, block.row, block.angle) }));
+  // How near a place is to the way from a to b.
+  const near = (at, a, b) => {
+    const [dx, dy] = [b.x - a.x, b.y - a.y];
+    const share = Math.max(0, Math.min(1, ((at.x - a.x) * dx + (at.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(at.x - a.x - share * dx, at.y - a.y - share * dy);
+  };
   for (const time of beats) {
-    for (const hand of [LEFT, RIGHT]) {
-      const chance = random();
-      const mine = blocks.filter((block) => block.hand === hand);
-      const next = mine.findIndex((block) => block.time > time);
-      if (next < 1 || time > duration - 1 || chance >= level.bombs) continue;
-      const [before, after] = [mine[next - 1], mine[next]];
-      const isLevel = (block) => block.angle % 180 === 90;
-      if (time - before.time < room || after.time - time < room || before.down === after.down || isLevel(before) || isLevel(after)) continue;
-      if (walls.some((wall) => isIn(wall, time)) || bombs.some((bomb) => time - bomb.time < 0.9)) continue;
-      bombs.push({ time, column: hand === LEFT ? 0 : COLUMNS - 1, row: before.down ? 2 : 0 });
-    }
+    if (time > duration - 1 || random() >= level.bombs) continue;
+    if (walls.some((wall) => isIn(wall, time)) || bombs.some((bomb) => time - bomb.time < 0.9)) continue;
+    const soon = moves.filter((move) => Math.abs(move.time - time) < room);
+    const ways = [0, 1].map((hand) => {
+      const next = moves.findIndex((move) => move.hand === hand && move.time > time);
+      const last = moves.slice(0, Math.max(0, next)).reverse().find((move) => move.hand === hand);
+      return next < 0 || !last ? null : [last.end, moves[next].start];
+    });
+    if (ways.includes(null)) continue;
+    const places = [[0, 0], [0, 2], [COLUMNS - 1, 0], [COLUMNS - 1, 2]].filter(([column, row]) => {
+      const at = { x: (column - 1.5) * COLUMN_WIDTH, y: row * ROW_HEIGHT };
+      // Swings on the other side of the track don't come near.
+      if (soon.some((move) => (move.column < 2) === (column < 2) || Math.abs(move.x - at.x) < 0.9)) return false;
+      return ways.every(([a, b]) => near(at, a, b) > 0.38);
+    });
+    if (!places.length) continue;
+    const [column, row] = places[Math.floor(random() * places.length)];
+    bombs.push({ time, column, row });
   }
   return bombs;
 }
@@ -562,97 +579,6 @@ function findRun(usable, level, random) {
     }
   });
   return best && best.run;
-}
-
-function placeBlocks(times, level, walls) {
-  const blocks = [];
-  const hands = [LEFT, RIGHT].map(() => ({ time: -10, up: true, column: 0 })); // up: the saber is up
-  let last = LEFT;
-  let bar = null;
-  let random = null;
-  let runColumn = 0;
-
-  const add = (hand, time, column, row, tilt, double, more = {}) => {
-    const state = hands[hand];
-    const side = hand === LEFT ? -1 : 1;
-    const down = state.up;
-    // A slanted swing goes outwards when it goes down, and comes back inwards when it goes up.
-    const angle = down ? side * tilt : 180 + side * tilt;
-    blocks.push({ time, hand, column: hand === LEFT ? column : COLUMNS - 1 - column, row, angle: (angle + 360) % 360, down, double, ...more });
-    Object.assign(state, { time, up: !down, column });
-  };
-  // Never the middle row in the middle columns, where a block hides those behind it.
-  const pickRow = (down, column) => {
-    if (column === 1) return down ? 0 : 2;
-    return random() < 0.4 ? 1 : down ? 0 : 2;
-  };
-
-  times.forEach((slot, i) => {
-    // Bars with the same rhythm start from the same seed, so a repeated phrase looks repeated.
-    const start = slot.beat - slot.place;               // the first beat of this bar
-    if (start !== bar) {
-      bar = start;
-      let shape = 17;
-      for (let k = i; k < times.length && times[k].beat - times[k].place === start; k++) {
-        shape = Math.imul(shape, 31) + times[k].place * 4 + times[k].part;
-      }
-      random = createRandom(shape);
-    }
-    for (const state of hands) if (slot.time - state.time > 1.6) state.up = true; // time to raise it again
-    const slanted = random() < level.diagonals;
-    // In a quick run each hand stays in its column, and only goes up and down.
-    if (slot.run === 1) runColumn = random() < 0.5 ? 0 : 1;
-    const column = slot.run ? runColumn : random() < 0.5 ? 0 : 1;
-    // From the middle, a slanted swing up would end among the other hand's blocks.
-    const tiltOf = (hand) => (slanted && (column === 0 || hands[hand].up) ? 45 : 0);
-    const wall = walls.find((other) => isIn(other, slot.time));
-    if (wall) {
-      // Beside a wall only the free half is used. Under one there are no high blocks.
-      const free = wall.kind === 'left' ? [RIGHT] : wall.kind === 'right' ? [LEFT] : [1 - last, last];
-      const hand = free.find((side) => slot.time - hands[side].time >= level.handGap);
-      if (hand === undefined) return;
-      const down = hands[hand].up;
-      if (wall.kind === 'high') add(hand, slot.time, 0, down ? 0 : 1, 0, false);
-      else add(hand, slot.time, column, pickRow(down, column), tiltOf(hand), false);
-      last = hand;
-      return;
-    }
-    const isLevel = () => hands[LEFT].up === hands[RIGHT].up;
-    if (slot.double) {
-      // Both hands must be on the same side. After a short rest there is time to raise one.
-      if (!isLevel() && hands.every((state) => state.up || slot.time - state.time >= REST)) hands[LEFT].up = hands[RIGHT].up = true;
-      if (isLevel() && hands.every((state) => slot.time - state.time >= level.handGap)) {
-        const row = pickRow(hands[LEFT].up, column);
-        // Slanted swings side by side in the middle would start inside each other.
-        const slant = column === 0 && slanted ? 45 : 0;
-        add(LEFT, slot.time, column, row, slant, true);
-        add(RIGHT, slot.time, column, row, slant, true);
-        return;
-      }
-    }
-    // Leave out the block before a double if it would put the hands on different sides. The short
-    // silence also makes the double stand out.
-    const next = times[i + 1];
-    if (next && next.double && isLevel() && next.time - slot.time < REST) return;
-    let hand = 1 - last;
-    const calm = !slot.run && slot.time - hands[last].time >= Math.max(0.4, level.handGap);
-    const again = calm && random() < 0.2;
-    if (again) hand = last;
-    if (slot.time - hands[hand].time < level.handGap) hand = 1 - hand;
-    if (slot.time - hands[hand].time < level.handGap) return;   // neither hand would make it
-    const alone = !slot.run && slot.time - hands[hand].time >= REST / 2 && (!next || next.time - slot.time >= 0.24);
-    if (alone && random() < level.sideways) {
-      // Level swings, out and back in, on the outside so that they don't reach the other hand's blocks.
-      add(hand, slot.time, 0, random() < 0.5 ? 1 : hands[hand].up ? 0 : 2, 90, false);
-    } else if (alone && slot.accent > 1.1 && random() < level.stacks) {
-      // Two on top of each other, for one long swing.
-      const rows = hands[hand].up ? [1, 0] : [1, 2];
-      const down = hands[hand].up;
-      for (const row of rows) { hands[hand].up = down; add(hand, slot.time, 0, row, 0, false, { stack: true }); }
-    } else add(hand, slot.time, column, pickRow(hands[hand].up, column), tiltOf(hand), false);
-    last = hand;
-  });
-  return blocks;
 }
 
 // ---------------------------------------------------------------- keeping score
