@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { ANALYSIS_RATE, LEVELS, createRandom, analyseSong, songIntensity, makeLevel, createScore } = require('../beats.js');
+const { SEQUENCES, RELAX, readSteps, createMove, canSwing, swing } = require('../moves.js');
 const { DEMO_BPM, DEMO_START, createDemoSong } = require('../demo.js');
 
 const finish = (steps) => { let step; do step = steps.next(); while (!step.done); return step.value; };
@@ -99,26 +100,22 @@ for (const [name, level] of Object.entries(LEVELS)) {
     for (const song of songs) {
       const { blocks, bombs, walls } = makeLevel(song, name);
       assert.ok(blocks.length > 10, `only ${blocks.length} blocks`);
-      const hands = [null, null];
-      let before = null;
+      // Every swing starts where the last one of that arm ended, in time, and never through the other arm.
+      let arms = [0, 1].map(() => ({ time: -10, angle: 180, end: { x: 0, y: 0 } }));
+      const times = [...new Set(blocks.map(({ time }) => time))];
+      times.forEach((time, i) => {
+        const step = blocks.filter((block) => block.time === time).map((block) => createMove(block.hand, block.column, block.row, block.angle));
+        assert.ok(canSwing(step, time, arms, level), `no arm can do ${JSON.stringify(blocks.filter((block) => block.time === time))}`);
+        if (i) assert.ok(time - times[i - 1] >= level.quick - 1e-9, 'time between two blocks');
+        arms = swing(step, time, arms);
+      });
       for (const block of blocks) {
-        assert.ok(block.hand === 0 ? block.column < 2 : block.column > 1, 'a hand stays on its side');
+        if (name === 'easy') assert.ok(block.angle % 180 === 0 && (block.hand === 0 ? block.column < 2 : block.column > 1), 'easy is up and down, each hand on its side');
         assert.ok(block.row !== 1 || block.column === 0 || block.column === 3, 'nothing blocks the view');
-        if (block.angle % 180 === 90) assert.ok(block.column === 0 || block.column === 3, 'level swings stay outside');
         assert.ok(block.time >= 1.5 && block.time < song.duration);
-        const last = hands[block.hand];
-        if (last && block.stack && last.stack && last.time === block.time) {
-          assert.ok(block.column === last.column && block.angle === last.angle && Math.abs(block.row - last.row) === 1, 'one swing cuts both');
-          assert.equal(block.down, block.row < last.row, 'the first one comes first in the swing');
-        } else if (last) {
-          assert.ok(block.time - last.time >= level.handGap - 1e-9, `one hand has only ${block.time - last.time} s`);
-          if (block.time - last.time < (block.double ? 0.8 : 1.6)) assert.notEqual(block.down, last.down, 'swings go out and back in turn');
-        }
-        if (before && block.time !== before.time) assert.ok(block.time - before.time >= level.quick - 1e-9, 'time between two blocks');
-        hands[block.hand] = before = block;
         const wall = walls.find(({ from, to }) => block.time > from - 0.3 && block.time < to + 0.3);
         if (wall && wall.kind === 'high') assert.ok(block.row < 2, 'no block inside a high wall');
-        else if (wall) assert.equal(block.hand, wall.kind === 'left' ? 1 : 0, 'no block inside a wall');
+        else if (wall) assert.ok(wall.kind === 'left' ? block.hand === 1 && block.column > 1 : block.hand === 0 && block.column < 2, 'no block inside a wall');
       }
       walls.forEach((wall, i) => {
         assert.ok(wall.from < wall.to);
@@ -199,7 +196,7 @@ test('triplets are heard as thirds of a beat', () => {
 test('the page asks for the files of this version', () => {
   const read = (name) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', name), 'utf8');
   const [, version] = read('game.js').match(/const VERSION = '([\d.]+)'/);
-  for (const name of ['beats', 'demo', 'songs', 'sky', 'game']) assert.ok(read('index.html').includes(`src="${name}.js?v=${version}"`), name);
+  for (const name of ['moves', 'beats', 'demo', 'songs', 'sky', 'game']) assert.ok(read('index.html').includes(`src="${name}.js?v=${version}"`), name);
 });
 
 test('intensity is low in the calm part of the included song, and high in the full parts', () => {
@@ -208,4 +205,31 @@ test('intensity is low in the calm part of the included song, and high in the fu
   assert.ok(intensity.every((value) => value >= 0 && value <= 1));
   assert.ok(at(18) < 0.3 && at(12) > 0.6 && at(26) > 0.6, `${at(18)}, ${at(12)}, ${at(26)}`);
   assert.deepEqual([...songIntensity(finish(analyseSong(new Float32Array(100))))], [0]);
+});
+
+test('every sequence flows, also around and in a mirror', () => {
+  for (const { name, steps, loop } of SEQUENCES) {
+    for (const mirror of [false, true]) {
+      const once = readSteps(steps, mirror);
+      let arms = [0, 1].map(() => ({ time: -10, angle: 180, end: { x: 0, y: 0 } }));
+      (loop ? [...once, ...once] : once).forEach((step, i) => {
+        assert.ok(canSwing(step, i * 0.4, arms, LEVELS.hard), `${name} stops at step ${i}`);
+        for (const { row, column } of step) assert.ok(row !== 1 || column % 3 === 0, `${name} blocks the view`);
+        arms = swing(step, i * 0.4, arms);
+      });
+    }
+  }
+  const crossed = readSteps('L1l2+R0l2', false)[0];
+  assert.ok(!canSwing(crossed, 0, [0, 1].map(() => ({ time: -RELAX })), LEVELS.hard), 'arms at the same height never cross');
+});
+
+test('levels chain many sequences, and harder ones reach to the other side', () => {
+  const reaching = (name) => makeLevel(demo, name).blocks.filter(({ hand, column }) => (hand ? column < 2 : column > 1)).length;
+  assert.equal(reaching('easy'), 0);
+  assert.ok(reaching('hard') > 30 && reaching('hard') > 2 * reaching('medium'), `${reaching('medium')}, ${reaching('hard')}`);
+  for (const name of Object.keys(LEVELS)) {
+    const { blocks } = makeLevel(demo, name);
+    assert.ok(new Set(blocks.map((block) => block.name)).size > 7);
+    assert.ok(blocks.filter((block) => block.name === 'single').length < blocks.length * 0.12);
+  }
 });
